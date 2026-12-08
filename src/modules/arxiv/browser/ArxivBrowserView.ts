@@ -32,6 +32,7 @@ import {
   type Clock,
 } from "../arxivFetch";
 import { subscriptionPageSpecs } from "../arxivCategories";
+import { EarlyListingService, type FindEarlyPapers } from "../earlyListing";
 import { ListingService } from "../listingService";
 import {
   LISTING_SECTIONS,
@@ -69,6 +70,7 @@ import {
   type OpeningSelection,
 } from "./ListingLoader";
 import { ListPane, type ListPosition, type ListUpdate } from "./ListPane";
+import { PaperNotesDialog } from "./PaperNotesDialog";
 import {
   SearchLoader,
   searchResultEntry,
@@ -155,6 +157,8 @@ export interface ArxivBrowserViewOptions {
   confirm?: (message: string) => boolean;
   /** Loads the listings (default: the plugin's, through its schedulers) */
   listing?: ListingService;
+  /** Discovers public papers when a newest category page is behind. */
+  findEarlyPapers?: FindEarlyPapers;
   /** The arxiv.org scheduler whose waits the status line shows */
   webScheduler?: ArxivScheduler;
   /** The API scheduler whose waits the status line shows while searching */
@@ -290,6 +294,7 @@ export class ArxivBrowserView {
   readonly listPane: ListPane;
   /** The detail pane of the focused paper */
   readonly detail: DetailPane;
+  private readonly paperNotes: PaperNotesDialog;
   /**
    * A paper's HTML version in the detail pane's place (none in a window
    * that cannot show pages)
@@ -413,6 +418,7 @@ export class ArxivBrowserView {
 
     const notices = html(doc, "div", "arxiv-browser__notices");
     this.reporter = windowReporter(notices);
+    this.paperNotes = new PaperNotesDialog(root, this.reporter);
     this.actions = new BrowserActions({
       reporter: this.reporter,
       scheduler: options.webScheduler,
@@ -432,6 +438,11 @@ export class ArxivBrowserView {
         this.reading.setRead(subscription.id, dates, true);
         this.dayPicker.refreshMarks();
       },
+      () => this.categories,
+      options.findEarlyPapers ??
+        (options.listing
+          ? undefined
+          : new EarlyListingService({ clock: this.clock }).find),
     );
 
     // Subscription
@@ -918,6 +929,8 @@ export class ArxivBrowserView {
       ) => void this.library.add(entry, how),
       relate: (entry: BrowserEntry, anchor: HTMLElement) =>
         void this.library.relate(entry, anchor),
+      addNotes: (entry: BrowserEntry, anchor: HTMLElement) =>
+        void this.paperNotes.open(entry, anchor),
     };
     this.detail = new DetailPane({
       container: detailContainer,
@@ -972,7 +985,7 @@ export class ArxivBrowserView {
       options.apiScheduler ?? getArxivApiScheduler()
     ).onStatus((status) => {
       this.apiStatus = status;
-      if (this.search.running) this.renderStatus();
+      if (this.search.running || this.loader.checkingEarly) this.renderStatus();
     });
     doc.addEventListener("keydown", this.onKeyDown);
     doc.addEventListener("contextmenu", this.onContextMenu);
@@ -1039,6 +1052,7 @@ export class ArxivBrowserView {
     this.doc.removeEventListener("contextmenu", this.onContextMenu);
     this.batch.dispose();
     this.library.dispose();
+    this.paperNotes.dispose();
     this.completion.dispose();
     this.stopFollowing();
     this.stopFollowingApi();
@@ -1179,9 +1193,12 @@ export class ArxivBrowserView {
     if (!entries) {
       entries = day.entries.map((listing) => {
         const known = this.entryByKey.get(
-          rowKey(listing.id, listing.announceDate),
+          rowKey(listing.id, listing.announceDate ?? listing.earlyFor),
         );
         if (known) {
+          if (known.listing.earlyFor !== listing.earlyFor) {
+            Object.assign(known, toBrowserEntry(listing));
+          }
           known.listing = listing;
           return known;
         }
@@ -1209,7 +1226,8 @@ export class ArxivBrowserView {
       this.showNoSubscription();
       return;
     }
-    if (!this.loader.days.length) {
+    const days = this.loader.displayDays;
+    if (!days.length) {
       this.listPane.showMessage(
         getString(
           this.loader.running
@@ -1219,7 +1237,7 @@ export class ArxivBrowserView {
       );
       return;
     }
-    const list = arrangeList(this.loader.days, this.entriesOf, {
+    const list = arrangeList(days, this.entriesOf, {
       sort: this.sort,
       sections: openSections(subscription),
       filter: filterGroups(this.filterText),
@@ -1870,7 +1888,9 @@ export class ArxivBrowserView {
   private async markLibraryPapers(): Promise<void> {
     const lookup = this.options.inLibrary;
     if (!lookup || this.disposed) return;
-    const days = this.loader.days.filter((day) => !this.checkedDays.has(day));
+    const days = this.loader.displayDays.filter(
+      (day) => !this.checkedDays.has(day),
+    );
     const results = this.search.entries
       .map(this.resultEntry)
       .filter((entry) => !this.checkedResults.has(entry));
@@ -2022,13 +2042,17 @@ export class ArxivBrowserView {
     const loader = this.loader;
     const search = this.search;
     const searching = search.active;
-    this.cancelButton.hidden = !(searching ? search.running : loader.running);
+    this.cancelButton.hidden = !(searching
+      ? search.running
+      : loader.running || loader.checkingEarly);
     this.reloadButton.disabled = searching
       ? search.running
       : loader.running || !this.subscription;
     const parts: Array<string | HTMLElement> = [];
 
-    const scheduler = searching ? this.apiStatus : this.schedulerStatus;
+    const checkingEarly = !loader.running && loader.checkingEarly;
+    const scheduler =
+      searching || checkingEarly ? this.apiStatus : this.schedulerStatus;
     const waiting = scheduler?.state.kind;
     if (waiting === "waiting" || waiting === "paused") this.startCountdown();
     else this.stopCountdown();
@@ -2095,6 +2119,13 @@ export class ArxivBrowserView {
       }
       if (result?.previousIssue) {
         parts.push(getString("arxiv-browser-status-previous-issue"));
+      }
+      if (checkingEarly) {
+        parts.push(getString("arxiv-browser-status-checking-early"));
+        if (scheduler && (waiting === "waiting" || waiting === "paused")) {
+          const delay = schedulerText(scheduler, this.clock.now());
+          if (delay) parts.push(delay);
+        }
       }
       const holidays = loader.daysWithoutAnnouncement;
       if (holidays.length) {
@@ -2231,8 +2262,11 @@ export class ArxivBrowserView {
       this.doc.defaultView?.close();
       return;
     }
-    // Not while the subscription editor is open
-    if (this.root.querySelector(".arxiv-browser__backdrop")) return;
+    if (
+      this.paperNotes.isOpen ||
+      this.root.querySelector(".arxiv-browser__backdrop")
+    )
+      return;
     // Not while the calendar is open
     if (this.dayPicker.isOpen) {
       // Also when the focus has left the calendar

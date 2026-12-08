@@ -33,6 +33,7 @@ import type { InspireReferenceEntry } from "../../inspire/types";
 import type { IsoDate } from "../arxivDates";
 import { arxivSortKey } from "../arxivId";
 import {
+  COLLABORATION,
   displaySection,
   LISTING_SECTIONS,
   type ArxivListingEntry,
@@ -69,7 +70,7 @@ export function toBrowserEntry(listing: ArxivListingEntry): BrowserEntry {
   const title = cleanMathTitle(listing.title) || listing.title;
   const authorText = listing.authors.map((author) => author.display).join(", ");
   return {
-    id: rowKey(listing.id, listing.announceDate),
+    id: rowKey(listing.id, listing.announceDate ?? listing.earlyFor),
     title,
     titleOriginal: listing.title,
     // The year of the first version, from the identifier
@@ -91,7 +92,10 @@ export function toBrowserEntry(listing: ArxivListingEntry): BrowserEntry {
 // Text filter
 // ─────────────────────────────────────────────────────────────────────────────
 
-const searchTexts = new WeakMap<BrowserEntry, string>();
+const searchTexts = new WeakMap<
+  BrowserEntry,
+  { earlyFor?: IsoDate; text: string }
+>();
 const COLLAPSE = /[.\s]+/g;
 
 /**
@@ -102,9 +106,9 @@ const COLLAPSE = /[.\s]+/g;
  * "Phys.Rev.D")
  */
 export function searchTextOf(entry: BrowserEntry): string {
-  let text = searchTexts.get(entry);
-  if (text === undefined) {
-    const { listing } = entry;
+  const { listing } = entry;
+  let cached = searchTexts.get(entry);
+  if (!cached || cached.earlyFor !== listing.earlyFor) {
     const journal = listing.journalRef
       ? journalNameFromText(listing.journalRef)
       : undefined;
@@ -119,16 +123,17 @@ export function searchTextOf(entry: BrowserEntry): string {
       listing.journalRef ?? "",
       ...(journal ? getJournalAbbreviations(journal) : []),
     ];
-    text = buildSearchIndexText(
+    const text = buildSearchIndexText(
       [
         ...short,
         ...short.map((segment) => segment.replace(COLLAPSE, "")),
         listing.abstract,
       ].join(" "),
     );
-    searchTexts.set(entry, text);
+    cached = { earlyFor: listing.earlyFor, text };
+    searchTexts.set(entry, cached);
   }
-  return text;
+  return cached.text;
 }
 
 /**
@@ -171,9 +176,6 @@ export const ARXIV_QUICK_FILTER_CONFIGS: readonly QuickFilterConfig[] = [
   const tooltipKey = ARXIV_TOOLTIPS[config.type];
   return tooltipKey ? { ...config, tooltipKey } : config;
 });
-
-/** A collaboration's name among the authors ("ALICE Collaboration") */
-export const COLLABORATION = /\bcollaborations?\b/i;
 
 /**
  * At most ten authors, a collaboration's name not counted: a paper signed
@@ -464,9 +466,9 @@ export function arrangeList(
   options: ListOptions,
 ): ArrangedList {
   const sectionOf = new Map<BrowserEntry, ListingSection>();
-  const arranged = days.map((day) =>
-    arrangeDay(day, entriesOf(day), options, sectionOf),
-  );
+  const arranged = days
+    .map((day) => arrangeDay(day, entriesOf(day), options, sectionOf))
+    .filter((day) => !day.listing.early || day.count > 0);
   return {
     days: arranged,
     sectionOf,
@@ -570,7 +572,7 @@ export function pageBlocks(
       for (const group of day.groups) {
         const groupEnd = groupStart + group.entries.length;
         if (groupStart < to && groupEnd > from) {
-          if (group.kind !== "all") {
+          if (group.kind !== "all" && !day.listing.early) {
             blocks.push({
               kind: "group",
               day,
@@ -617,7 +619,7 @@ export function pageOfDay(
 ): number {
   let start = 0;
   for (const day of list.days) {
-    if (day.listing.date === date) {
+    if (!day.listing.early && day.listing.date === date) {
       return dayPage(start, day.count, pageSize);
     }
     start += day.count;

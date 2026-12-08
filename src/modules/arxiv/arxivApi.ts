@@ -66,7 +66,7 @@ export interface ArxivApiResult {
 
 export interface ArxivApiOptions {
   signal?: AbortSignal;
-  scheduler?: ArxivScheduler;
+  scheduler?: Pick<ArxivScheduler, "request">;
   /** Parses the Atom answer (Zotero: DOMParser) */
   parseXml?: (xml: string) => Document;
 }
@@ -92,10 +92,10 @@ export function apiUrl(ids: readonly string[]): string {
   return `${API_URL}?id_list=${ids.join(",")}&max_results=${ids.length}`;
 }
 
-/** The current version of each paper in `ids` (canonical identifiers) */
+/** The chosen version of each canonical ID, or its newest by default. */
 export async function fetchArxivApiEntries(
   ids: readonly string[],
-  options: ArxivApiOptions = {},
+  options: ArxivApiOptions & { version?: number } = {},
 ): Promise<ArxivApiResult> {
   const scheduler = options.scheduler ?? getArxivApiScheduler();
   const parseXml =
@@ -113,9 +113,17 @@ export async function fetchArxivApiEntries(
       result.failed.push({ ids: batch, ...stop });
       continue;
     }
-    let answer = await fetchBatch(scheduler, parseXml, batch, options.signal);
+    const wanted = options.version;
+    const requested =
+      wanted === undefined ? batch : batch.map((id) => `${id}v${wanted}`);
+    let answer = await fetchBatch(
+      scheduler,
+      parseXml,
+      requested,
+      options.signal,
+    );
     if (!answer.ok && !STOPPING.has(answer.reason)) {
-      answer = await fetchBatch(scheduler, parseXml, batch, options.signal);
+      answer = await fetchBatch(scheduler, parseXml, requested, options.signal);
     }
     if (!answer.ok) {
       result.failed.push({
@@ -133,7 +141,8 @@ export async function fetchArxivApiEntries(
     }
     for (const id of batch) {
       const entry = answer.entries.get(id);
-      if (entry) result.entries.set(id, entry);
+      if (entry && (wanted === undefined || entry.version === wanted))
+        result.entries.set(id, entry);
       else result.missing.push(id);
     }
   }
@@ -180,7 +189,7 @@ type BatchAnswer =
   | { ok: false; reason: ArxivApiFailureReason; message: string };
 
 async function fetchBatch(
-  scheduler: ArxivScheduler,
+  scheduler: Pick<ArxivScheduler, "request">,
   parseXml: (xml: string) => Document,
   ids: string[],
   signal: AbortSignal | undefined,
@@ -206,7 +215,7 @@ type FeedAnswer =
 
 /** One request through the scheduler; the answer read as XML */
 async function requestFeed(
-  scheduler: ArxivScheduler,
+  scheduler: Pick<ArxivScheduler, "request">,
   parseXml: (xml: string) => Document,
   url: string,
   signal: AbortSignal | undefined,

@@ -1,8 +1,8 @@
 // ─────────────────────────────────────────────────────────────────────────────
 // arxivFetch: every request the plugin sends to arXiv goes through one of two
-// plugin-wide serial schedulers, one per host:
+// plugin-wide serial schedulers:
 //   web pages  arxiv.org          at least 15 s apart (robots.txt Crawl-delay)
-//   API        export.arxiv.org   at least 3 s apart (API terms of use)
+//   API/OAI    export.arxiv.org and oaipmh.arxiv.org   at least 3 s apart
 // Each scheduler is a single chain: one request in flight, and the next one is
 // sent no earlier than the end of the previous one plus the interval, whoever
 // queued it. Requests are anonymous (no cookies) and carry no user data.
@@ -101,6 +101,7 @@ export interface ArxivSchedulerStatus {
 
 export interface ArxivSchedulerOptions {
   host: string;
+  additionalHosts?: readonly string[];
   minIntervalMs: number;
   timeoutMs: number;
   transport?: ArxivTransport;
@@ -135,6 +136,7 @@ export const ARXIV_USER_AGENT = `${config.addonName}/${version} (+${homepage})`;
 
 export class ArxivScheduler {
   readonly host: string;
+  private readonly hosts: ReadonlySet<string>;
   private readonly minIntervalMs: number;
   private readonly timeoutMs: number;
   private readonly transport: ArxivTransport;
@@ -153,6 +155,7 @@ export class ArxivScheduler {
 
   constructor(options: ArxivSchedulerOptions) {
     this.host = options.host;
+    this.hosts = new Set([options.host, ...(options.additionalHosts ?? [])]);
     this.minIntervalMs = options.minIntervalMs;
     this.timeoutMs = options.timeoutMs;
     this.transport = options.transport ?? zoteroTransport;
@@ -211,7 +214,7 @@ export class ArxivScheduler {
     } catch {
       return Promise.reject(new Error(`Not a URL: ${url}`));
     }
-    if (parsed.protocol !== "https:" || parsed.hostname !== this.host) {
+    if (parsed.protocol !== "https:" || !this.hosts.has(parsed.hostname)) {
       return Promise.reject(
         new Error(`${url} does not belong to the ${this.host} scheduler`),
       );
@@ -530,6 +533,7 @@ export const zoteroTransport: ArxivTransport = async (url, options) => {
 
 export const ARXIV_WEB_HOST = "arxiv.org";
 export const ARXIV_API_HOST = "export.arxiv.org";
+export const ARXIV_OAI_HOST = "oaipmh.arxiv.org";
 export const ARXIV_WEB_INTERVAL_MS = 15000;
 export const ARXIV_API_INTERVAL_MS = 3000;
 
@@ -546,10 +550,11 @@ export function getArxivWebScheduler(): ArxivScheduler {
   return webScheduler;
 }
 
-/** Scheduler for the arXiv API on export.arxiv.org */
+/** One queue for the arXiv search and harvesting APIs */
 export function getArxivApiScheduler(): ArxivScheduler {
   apiScheduler ??= new ArxivScheduler({
     host: ARXIV_API_HOST,
+    additionalHosts: [ARXIV_OAI_HOST],
     minIntervalMs: ARXIV_API_INTERVAL_MS,
     timeoutMs: 30000,
   });

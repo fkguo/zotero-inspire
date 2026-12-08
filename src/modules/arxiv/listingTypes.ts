@@ -29,6 +29,26 @@ export interface ListingAuthor {
   given?: string;
 }
 
+export const COLLABORATION = /\bcollaborations?\b/i;
+
+/**
+ * Convert a whole name from the arXiv API to a listing author. Keep
+ * collaborations and single names intact, and keep lower-case particles
+ * such as "van der" with the surname.
+ */
+export function apiAuthor(name: string): ListingAuthor {
+  const display = name.trim();
+  const words = display.split(/\s+/);
+  if (words.length < 2 || COLLABORATION.test(display)) return { display };
+  let start = words.length - 1;
+  while (start > 1 && /^\p{Ll}/u.test(words[start - 1])) start--;
+  return {
+    display,
+    family: words.slice(start).join(" "),
+    given: words.slice(0, start).join(" "),
+  };
+}
+
 /**
  * One paper as a listing page shows it. Title and abstract are the page's
  * text (arXiv has already turned part of the TeX into Unicode; <br> is a
@@ -156,6 +176,8 @@ export interface ArxivListingEntry {
   streams: ListingStream[];
   /** Absent for a search result: the API does not give it */
   announceDate?: IsoDate;
+  /** Scheduled listing used for row identity while the paper is only in OAI */
+  earlyFor?: IsoDate;
   /**
    * Search results: submission of version 1 (ISO date-time, from the API;
    * arXiv sorts by it, the list groups the results by its month)
@@ -209,6 +231,8 @@ export type SpecDayState =
 /** One announcement day of a subscription */
 export interface DayListing {
   date: IsoDate;
+  /** A display group for early papers, outside the official announcement history */
+  early?: true;
   /**
    * complete: every subscribed category's pages were fetched and passed the
    * checks; incomplete: some were not (or are still being fetched); failed:

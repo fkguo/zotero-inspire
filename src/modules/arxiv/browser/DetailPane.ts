@@ -16,16 +16,16 @@ import { getString } from "../../../utils/locale";
 import { renderMathContent } from "../../inspire/mathRenderer";
 import { ARXIV_ARCHIVES, arxivCategory } from "../arxivCategories";
 import type { ArxivApiEntry } from "../arxivApi";
-import type {
-  ListingAuthor,
-  ListingSection,
-  ListingStream,
+import {
+  apiAuthor,
+  type ListingAuthor,
+  type ListingSection,
+  type ListingStream,
 } from "../listingTypes";
 import { abstractPageUrl, type BrowserActions } from "./browserActions";
 import type { BrowserEntry } from "./browserList";
 import { formatDay } from "./browserText";
 import { button, html } from "./dom";
-import { apiAuthor } from "./SearchLoader";
 
 /** The most authors a listing page names (design 2.1) */
 const LISTED_AUTHORS = 100;
@@ -64,7 +64,7 @@ export interface DetailPaneOptions {
    * (the listing's for the newest, when known)
    */
   html?: HtmlButtonActions;
-  /** Adding the paper to the library and relating it (none: no buttons) */
+  /** Library actions for the paper (none: no buttons) */
   library?: DetailLibraryActions;
 }
 
@@ -80,6 +80,8 @@ export interface DetailLibraryActions {
   ): void;
   /** Relate the paper to items chosen in Zotero's Select Items dialog */
   relate(entry: BrowserEntry, anchor: HTMLElement): void;
+  /** Add a child note or tags to an existing library item */
+  addNotes?(entry: BrowserEntry, anchor: HTMLElement): void;
 }
 
 /** What the HTML button and its menu do */
@@ -114,6 +116,7 @@ function sectionsText(streams: readonly ListingStream[]): string {
 export class DetailPane {
   private readonly doc: Document;
   private shown: BrowserEntry | null = null;
+  private early = false;
   /** The line of the sections the paper shown was announced in */
   private sections: HTMLElement | null = null;
   /** The older version shown of the row shown (by its key), if one */
@@ -151,6 +154,11 @@ export class DetailPane {
    */
   refreshSections(): void {
     if (!this.shown || !this.sections) return;
+    if (this.early !== Boolean(this.shown.listing.earlyFor)) {
+      this.show(this.shown);
+      return;
+    }
+    if (this.early) return;
     const text = sectionsText(this.shown.listing.streams);
     if (this.sections.textContent !== text) this.sections.textContent = text;
   }
@@ -169,6 +177,7 @@ export class DetailPane {
     const scroll =
       entry && this.shown?.id === entry.id ? container.scrollTop : 0;
     this.shown = entry;
+    this.early = Boolean(entry?.listing.earlyFor);
     this.sections = null;
     this.pdf = null;
     // Another paper (or another row of it) starts at its newest version
@@ -217,6 +226,7 @@ export class DetailPane {
     if (
       !older &&
       listing.section !== "search" &&
+      !listing.earlyFor &&
       listing.authors.length >= LISTED_AUTHORS
     ) {
       authors.append(
@@ -293,7 +303,9 @@ export class DetailPane {
       doc,
       "div",
       "arxiv-browser__detail-line arxiv-browser__detail-quiet",
-      sectionsText(listing.streams),
+      this.early
+        ? getString("arxiv-browser-early-papers")
+        : sectionsText(listing.streams),
     );
     this.sections = where;
 
@@ -532,6 +544,16 @@ export class DetailPane {
           this.options.showInLibrary?.(itemID),
         ),
       );
+      if (library?.addNotes) {
+        const edit = button(
+          doc,
+          getString("arxiv-browser-paper-notes-button"),
+          (event) =>
+            library.addNotes?.(entry, event.currentTarget as HTMLElement),
+        );
+        edit.setAttribute("aria-haspopup", "dialog");
+        line.append(edit);
+      }
     } else if (library) {
       const add = (journalVersion: boolean) =>
         button(

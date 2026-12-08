@@ -17,8 +17,7 @@ import {
   type ArxivApiEntry,
   type ArxivSearchAnswer,
 } from "../arxivApi";
-import type { ArxivListingEntry, ListingAuthor } from "../listingTypes";
-import { COLLABORATION } from "./browserList";
+import { apiAuthor, type ArxivListingEntry } from "../listingTypes";
 
 export type SearchFailure = Extract<ArxivSearchAnswer, { ok: false }>;
 
@@ -42,26 +41,6 @@ interface SearchResults {
   next: number;
   /** arXiv sent an empty page before reaching the total */
   exhausted: boolean;
-}
-
-/**
- * An author as the API names them (a whole name), in the listing's form: the
- * family name is the last word with the lower-case particles before it, as
- * BibTeX reads "First von Last" (Ids van der Werf: van der Werf), the given
- * names are the words before it. A single word and a collaboration's name
- * stay whole.
- */
-export function apiAuthor(name: string): ListingAuthor {
-  const display = name.trim();
-  const words = display.split(/\s+/);
-  if (words.length < 2 || COLLABORATION.test(display)) return { display };
-  let start = words.length - 1;
-  while (start > 1 && /^\p{Ll}/u.test(words[start - 1])) start--;
-  return {
-    display,
-    family: words.slice(start).join(" "),
-    given: words.slice(0, start).join(" "),
-  };
 }
 
 /** A paper of a search's results, as the list shows papers of a day */

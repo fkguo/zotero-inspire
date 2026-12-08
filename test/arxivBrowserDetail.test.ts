@@ -435,6 +435,7 @@ describe("detail pane", () => {
     expect(libraryLine()).toEqual([
       msg("arxiv-browser-detail-in-library"),
       msg("arxiv-browser-show-in-library"),
+      msg("arxiv-browser-paper-notes-button"),
       msg("arxiv-browser-link"),
     ]);
     expect(

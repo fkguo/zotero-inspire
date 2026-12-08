@@ -232,6 +232,58 @@
   font-size: 15px;
 }
 
+.arxiv-browser__paper-notes {
+  width: min(560px, calc(100vw - 48px));
+  max-height: calc(100vh - 24px);
+  overflow: auto;
+  box-sizing: border-box;
+  padding: 16px;
+  border: 1px solid var(--fill-quinary);
+  border-radius: 8px;
+  color: var(--fill-primary, CanvasText);
+  background: var(--material-background, Canvas);
+}
+
+.arxiv-browser__paper-notes::backdrop {
+  background: rgba(0, 0, 0, 0.3);
+}
+
+.arxiv-browser__paper-notes .arxiv-browser__editor-title {
+  cursor: move;
+  user-select: none;
+  touch-action: none;
+}
+
+.arxiv-browser__paper-notes form,
+.arxiv-browser__paper-notes label {
+  display: grid;
+  gap: 6px;
+}
+
+.arxiv-browser__paper-notes form {
+  margin-top: 12px;
+  gap: 12px;
+}
+
+.arxiv-browser__paper-notes :is(input, textarea, select) {
+  min-width: 0;
+  padding: 5px;
+  font: inherit;
+  color: inherit;
+  background: var(--material-background, Canvas);
+  border: 1px solid var(--fill-quinary);
+  border-radius: 4px;
+}
+
+.arxiv-browser__paper-notes textarea {
+  resize: vertical;
+}
+
+.arxiv-browser__paper-notes-target {
+  margin: 0;
+  overflow-wrap: anywhere;
+}
+
 .arxiv-browser__field {
   display: flex;
   align-items: center;

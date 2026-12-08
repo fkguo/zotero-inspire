@@ -8,6 +8,7 @@ import {
   searchUrl,
 } from "../src/modules/arxiv/arxivApi";
 import { ArxivScheduler } from "../src/modules/arxiv/arxivFetch";
+import type { ArxivListingEntry } from "../src/modules/arxiv/listingTypes";
 import type { InspireBibtexAnswer } from "../src/modules/arxiv/inspireByArxiv";
 import { ListingService } from "../src/modules/arxiv/listingService";
 import { MemoryListingStore } from "../src/modules/arxiv/listingStore";
@@ -23,6 +24,7 @@ import {
 } from "../src/modules/arxiv/browser/readingState";
 import { servedListingDays } from "../src/modules/arxiv/browser/DayPicker";
 import type { ArxivSubscription } from "../src/modules/arxiv/browser/subscriptions";
+import * as paperNotes from "../src/modules/arxiv/browser/paperNotes";
 import {
   formatDay,
   formatMonth,
@@ -169,8 +171,8 @@ function smallDay(spec: string, count: number): SiteEntry[] {
   }));
 }
 
-function environment() {
-  const clock = new VirtualClock(Date.parse(NOW));
+function environment(now = NOW) {
+  const clock = new VirtualClock(Date.parse(now));
   const site = new SimulatedArxiv(clock);
   const scheduler = new ArxivScheduler({
     host: "arxiv.org",
@@ -274,6 +276,227 @@ const headers = (root: HTMLElement) =>
   );
 const statusText = (root: HTMLElement) =>
   root.querySelector(".arxiv-browser__status")!.textContent ?? "";
+
+it("opens and drags the notes and tags editor, then saves to the selected library copy", async () => {
+  const env = environment();
+  const id = "2609.09000";
+  subscribe(["hep-ph"]);
+  env.site.html(
+    LIST_URL("hep-ph"),
+    newPageHtml("hep-ph", "2026-09-25", [
+      { id, section: "new", primary: "hep-ph" },
+      { id: "2609.09001", section: "new", primary: "hep-ph" },
+    ]),
+  );
+  const prototype = win.HTMLDialogElement.prototype;
+  prototype.showModal = function () {
+    this.open = true;
+  };
+  prototype.close = function () {
+    this.open = false;
+    this.dispatchEvent(new win.Event("close"));
+  };
+  const copies = vi.spyOn(paperNotes, "editablePaperCopies").mockResolvedValue([
+    {
+      id: 1,
+      key: "PERSONAL",
+      library: { name: "My Library" },
+      getDisplayTitle: () => "A paper",
+    },
+    {
+      id: 2,
+      key: "GROUP",
+      library: { name: "Group Library" },
+      getDisplayTitle: () => "A paper",
+    },
+  ] as Zotero.Item[]);
+  const save = vi.spyOn(paperNotes, "savePaperNotes").mockResolvedValue(true);
+  try {
+    env.open({ inLibrary: async () => new Map([[id, [1, 2]]]) });
+    await env.settle();
+    const editorButton = () =>
+      [
+        ...env.root.querySelectorAll<HTMLButtonElement>(
+          ".arxiv-browser__detail button",
+        ),
+      ].find(
+        (button) =>
+          button.textContent === msg("arxiv-browser-paper-notes-button"),
+      );
+    rows(env.root)[1].click();
+    expect(editorButton()).toBeUndefined();
+    rows(env.root)[0].click();
+    editorButton()?.click();
+    await flushPromises();
+    const dialog = env.root.querySelector<HTMLDialogElement>("dialog");
+    expect(dialog?.open).toBe(true);
+    expect(copies).toHaveBeenCalledWith([1, 2], id);
+    const title = dialog!.querySelector("h2")!;
+    title.setPointerCapture = vi.fn();
+    dialog!.getBoundingClientRect = () => new win.DOMRect(100, 120, 400, 240);
+    const pointer = (type: string, clientX: number, clientY: number) =>
+      title.dispatchEvent(
+        Object.assign(
+          new win.MouseEvent(type, {
+            clientX,
+            clientY,
+            button: 0,
+            bubbles: true,
+            cancelable: true,
+          }),
+          { pointerId: 1 },
+        ),
+      );
+    pointer("pointerdown", 120, 130);
+    pointer("pointermove", 200, 180);
+    expect(dialog!.style.left).toBe("180px");
+    expect(dialog!.style.top).toBe("170px");
+    pointer("pointermove", -100, 2000);
+    expect(dialog!.style.left).toBe("0px");
+    expect(dialog!.style.top).toBe(`${win.innerHeight - 240}px`);
+    pointer("pointerup", 200, 180);
+    pointer("pointermove", 200, 180);
+    expect(dialog!.style.left).toBe("0px");
+    dialog!.querySelector("select")!.value = "2";
+    dialog!.querySelector("textarea")!.value = "Check the subtraction";
+    const tags = dialog!.querySelector("input")!;
+    tags.value = "reading, pion，reading";
+    tags.dispatchEvent(new win.Event("input", { bubbles: true }));
+    dialog!
+      .querySelector("form")!
+      .dispatchEvent(new win.Event("submit", { cancelable: true }));
+    await flushPromises();
+    expect(save).toHaveBeenCalledWith(2, id, "Check the subtraction", [
+      "reading",
+      "pion",
+    ]);
+    expect(env.root.querySelector("dialog")).toBeNull();
+  } finally {
+    copies.mockRestore();
+    save.mockRestore();
+  }
+});
+
+it("keeps Reload and Cancel available while only the early-papers lookup is pending", async () => {
+  const env = environment("2026-12-08T09:20:00Z");
+  subscribe(["hep-ph"]);
+  env.site.html(
+    LIST_URL("hep-ph"),
+    newPageHtml("hep-ph", "2026-12-07", smallDay("hep-ph", 1)),
+  );
+  let signal: AbortSignal | undefined;
+  let finish: ((entries: ArxivListingEntry[]) => void) | undefined;
+  const view = env.open({
+    findEarlyPapers: (
+      _previous: unknown,
+      _date: string,
+      options: { signal: AbortSignal },
+    ) => {
+      signal = options.signal;
+      return new Promise((resolve) => {
+        finish = resolve;
+      });
+    },
+  });
+  await env.settle();
+  expect(view.loader.running).toBe(false);
+  expect(view.loader.checkingEarly).toBe(true);
+  const buttons = [
+    ...env.root.querySelectorAll<HTMLButtonElement>(
+      ".arxiv-browser__bar > button",
+    ),
+  ];
+  const reload = buttons.find(
+    (button) => button.textContent === msg("arxiv-browser-reload"),
+  );
+  const cancel = buttons.find(
+    (button) => button.textContent === msg("arxiv-browser-cancel"),
+  );
+  expect(reload?.disabled).toBe(false);
+  expect(cancel?.hidden).toBe(false);
+  expect(statusText(env.root)).toContain(
+    msg("arxiv-browser-status-checking-early"),
+  );
+  const firstSignal = signal;
+  const firstFinish = finish;
+  reload!.click();
+  await env.settle();
+  expect(firstSignal?.aborted).toBe(true);
+  expect(view.loader.checkingEarly).toBe(true);
+  firstFinish?.([]);
+  await flushPromises();
+  expect(view.loader.checkingEarly).toBe(true);
+  cancel!.click();
+  expect(signal?.aborted).toBe(true);
+  expect(cancel?.hidden).toBe(true);
+  expect(rows(env.root)).toHaveLength(1);
+  finish?.([]);
+  await flushPromises();
+});
+
+it("shows early papers above the official days and replaces them in place on Reload", async () => {
+  const env = environment("2026-12-08T09:20:00Z");
+  const spec = "hep-ph";
+  subscribe([spec]);
+  const id = "2612.08934";
+  const expected = "2026-12-08";
+  const previous = "2026-12-07";
+  const paper: ArxivListingEntry = {
+    id,
+    version: 1,
+    title: "Available from OAI",
+    abstract: "Public abstract",
+    authors: [{ display: "Han-Xue Chen" }],
+    primaryCategory: spec,
+    categories: [spec],
+    matchedCategories: [spec],
+    section: "new",
+    streams: [{ category: spec, section: "new", position: 0 }],
+    earlyFor: expected,
+    submitted: "2026-12-05T14:33:36.000Z",
+  };
+  const findEarlyPapers = vi.fn(async () => [paper]);
+  env.site.html(
+    LIST_URL(spec),
+    newPageHtml(spec, previous, [
+      { id: "2612.07001", section: "new", primary: spec },
+    ]),
+  );
+  const view = env.open({ findEarlyPapers });
+  await env.settle();
+  expect(findEarlyPapers).toHaveBeenCalledTimes(1);
+  expect(view.loader.days.map(({ date }) => date)).toEqual([previous]);
+  expect(view.loader.choiceDates).toEqual([previous]);
+  expect(env.reading.isRead("sub-1", expected)).toBe(false);
+  expect(env.root.querySelector(".arxiv-browser__day-title")?.textContent).toBe(
+    msg("arxiv-browser-early-papers"),
+  );
+  expect(rows(env.root)[0].dataset.early).toBe(expected);
+  expect(rows(env.root)[0].textContent).toContain(paper.title);
+  expect(env.root.querySelectorAll(".arxiv-browser__day-chip")).toHaveLength(1);
+  rows(env.root)[0].click();
+  const detail = env.root.querySelector(".arxiv-browser__detail")!;
+  expect(detail.textContent).toContain(msg("arxiv-browser-early-papers"));
+
+  env.site.html(
+    LIST_URL(spec),
+    newPageHtml(spec, expected, [
+      { id, section: "new", primary: spec, title: "Official title" },
+    ]),
+  );
+  const refreshed = view.loader.refresh();
+  await env.settle();
+  await refreshed;
+  expect(findEarlyPapers).toHaveBeenCalledTimes(1);
+  expect(view.loader.choiceDates).toEqual([expected]);
+  expect(env.reading.isRead("sub-1", expected)).toBe(true);
+  expect(rows(env.root)).toHaveLength(1);
+  expect(rows(env.root)[0].dataset.early).toBeUndefined();
+  expect(rows(env.root)[0].textContent).toContain("Official title");
+  expect(detail.textContent).toContain("Official title");
+  expect(detail.textContent).not.toContain(msg("arxiv-browser-early-papers"));
+});
+
 const key = (target: EventTarget, key: string, init: KeyboardEventInit = {}) =>
   target.dispatchEvent(
     new win.KeyboardEvent("keydown", { key, bubbles: true, ...init }),
@@ -2321,7 +2544,11 @@ describe("arXiv browser: the HTML version beside the list", () => {
       "sendAsyncMessage",
       "content",
       decodeURIComponent(frameScripts[0].replace(/^data:[^,]*,/, "")),
-    )(() => undefined, () => undefined, { document: read.document });
+    )(
+      () => undefined,
+      () => undefined,
+      { document: read.document },
+    );
     expect(read.document.getElementById("navbar")!.style.pointerEvents).toBe(
       "none",
     );
@@ -3299,6 +3526,112 @@ describe("arXiv browser: choosing the days", () => {
     ]);
   });
 
+  it("shows cached new submissions for a picked past day while earlier categories are still loading", async () => {
+    const env = environment();
+    const specs = ["hep-ph", "hep-lat", "nucl-th"];
+    const date = "2026-09-24";
+    subscribe(specs, { new: true, cross: false, replace: false });
+    serveHepPh(env.site);
+    for (const spec of specs.slice(1)) {
+      env.site.html(
+        LIST_URL(spec),
+        newPageHtml(spec, "2026-09-25", smallDay(spec, 3)),
+      );
+      env.site.html(
+        CATCHUP_URL(spec, date),
+        catchupPageHtml(spec, date, smallDay(spec, 3), NEXT[date]),
+      );
+    }
+    const view = env.open();
+    await env.settle();
+    await env.clock.run(env.service.loadDays(["nucl-th"], [date]));
+    await env.store.putRecentIndex("math", {
+      dates: ["2026-09-25", date],
+      fetchedAt: env.clock.now(),
+    });
+    // A newer announcement is due: the cached index still proves this day
+    // is historical, and only nucl-th's listing is cached for it.
+    await env.clock.advanceTo(Date.parse("2026-09-28T01:00:00Z"));
+    const before = env.site.sent.length;
+
+    dayButton(env.root).click();
+    click(day(env.root, date));
+    pickerButton(env.root, msg("arxiv-browser-days-load")).click();
+    await env.clock.advanceBy(0);
+
+    expect(view.loader.running).toBe(true);
+    expect(rows(env.root)).toHaveLength(2);
+    expect(rows(env.root)[0].textContent).toContain("Paper 0 of nucl-th");
+    expect(view.loader.days[0].date).toBe(date);
+    const header = () => env.root.querySelector(".arxiv-browser__day")!;
+    expect(header().textContent).toContain(
+      msg("arxiv-browser-day-loading", { specs: "hep-ph, hep-lat" }),
+    );
+    expect(env.site.sent.slice(before).map(({ url }) => url)).toEqual([
+      CATCHUP_URL("hep-ph", date),
+    ]);
+
+    await env.clock.advanceBy(2000);
+    expect(rows(env.root)).toHaveLength(6);
+    expect(header().textContent).toContain(
+      msg("arxiv-browser-day-loading", { specs: "hep-lat" }),
+    );
+    view.loader.cancel();
+    await env.settle();
+    expect(rows(env.root)).toHaveLength(6);
+    expect(view.loader.canContinue).toBe(true);
+
+    await env.clock.run(view.loader.continueLoading());
+    expect(rows(env.root)).toHaveLength(8);
+    expect(view.loader.days[0].status).toBe("complete");
+    expect(env.site.sent.slice(before).map(({ url }) => url)).toEqual([
+      CATCHUP_URL("hep-ph", date),
+      CATCHUP_URL("hep-lat", date),
+    ]);
+  });
+
+  it("fetches the category selected with a chip first for a picked day", async () => {
+    const env = environment();
+    const specs = ["hep-ph", "hep-lat", "nucl-th"];
+    const date = "2026-09-24";
+    subscribe(specs);
+    serveHepPh(env.site);
+    for (const spec of specs.slice(1)) {
+      env.site.html(
+        LIST_URL(spec),
+        newPageHtml(spec, "2026-09-25", smallDay(spec, 3)),
+      );
+      env.site.html(
+        CATCHUP_URL(spec, date),
+        catchupPageHtml(spec, date, smallDay(spec, 3), NEXT[date]),
+      );
+    }
+    const view = env.open();
+    await env.settle();
+    click(
+      env.root.querySelector('.arxiv-browser__chip[data-category="nucl-th"]')!,
+    );
+    const before = env.site.sent.length;
+    dayButton(env.root).click();
+    click(day(env.root, date));
+    pickerButton(env.root, msg("arxiv-browser-days-load")).click();
+    await env.clock.advanceBy(17000);
+
+    expect(rows(env.root)).toHaveLength(3);
+    expect(view.loader.running).toBe(true);
+    expect(env.site.sent.slice(before).map(({ url }) => url)).toEqual([
+      CATCHUP_URL("nucl-th", date),
+    ]);
+
+    await env.settle();
+    expect(env.site.sent.slice(before).map(({ url }) => url)).toEqual([
+      CATCHUP_URL("nucl-th", date),
+      CATCHUP_URL("hep-ph", date),
+      CATCHUP_URL("hep-lat", date),
+    ]);
+    expect(view.loader.days[0].specs.map(({ spec }) => spec)).toEqual(specs);
+  });
+
   it("picks days with click, Ctrl/Cmd+click and Shift+click, and loads them only on Load", async () => {
     const env = setupDays();
     const view = env.open();
@@ -3423,8 +3756,8 @@ describe("arXiv browser: choosing the days", () => {
       catchupPageHtml("hep-ph", "2026-09-16", [], "2026-09-17"),
     );
     env.site.html(
-      "https://arxiv.org/catchup/math/2026-09-16?abs=False",
-      catchupPageHtml("math", "2026-09-16", [], "2026-09-17"),
+      "https://arxiv.org/catchup/hep-ph/2026-09-15?abs=False",
+      catchupPageHtml("hep-ph", "2026-09-15", [], "2026-09-17"),
     );
     const view = env.open();
     await env.settle();
@@ -3582,8 +3915,8 @@ describe("arXiv browser: days read", () => {
       catchupPageHtml("hep-ph", "2026-09-16", [], "2026-09-17"),
     );
     env.site.html(
-      "https://arxiv.org/catchup/math/2026-09-16?abs=False",
-      catchupPageHtml("math", "2026-09-16", [], "2026-09-17"),
+      "https://arxiv.org/catchup/hep-ph/2026-09-15?abs=False",
+      catchupPageHtml("hep-ph", "2026-09-15", [], "2026-09-17"),
     );
     env.site.page(CATCHUP_URL("hep-ph", "2026-09-22"), (attempt) =>
       attempt === 1

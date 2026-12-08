@@ -401,7 +401,7 @@ export class ListPane {
       let start = 0;
       let count = 0;
       for (const day of this.arranged.days) {
-        if (day.listing.date === date) {
+        if (!day.listing.early && day.listing.date === date) {
           count = day.count;
           break;
         }
@@ -587,14 +587,17 @@ export class ListPane {
       } else {
         const key = block.entry.id;
         const meta = this.metaSuffix(block.entry);
+        const early = block.entry.listing.earlyFor ?? "";
         let row = drawn?.rows.get(key);
         if (
           !row ||
           drawn!.entries.get(key) !== block.entry ||
-          row.dataset.meta !== meta
+          row.dataset.meta !== meta ||
+          (row.dataset.early ?? "") !== early
         ) {
           row = this.renderer.createRow(block.entry, context);
           row.dataset.meta = meta;
+          if (early) row.dataset.early = early;
           this.decorate(row, block.entry);
         }
         this.rows.set(key, row);
@@ -672,13 +675,17 @@ export class ListPane {
   private dayHeader(day: ListDay, continued: boolean): HTMLElement {
     const doc = this.doc;
     const header = html(doc, "div", "arxiv-browser__day");
-    header.dataset.date = day.listing.date;
+    if (!day.listing.early) header.dataset.date = day.listing.date;
     header.append(
       html(
         doc,
         "span",
         "arxiv-browser__day-title",
-        day.month ? formatMonth(day.month) : formatDay(day.listing.date),
+        day.listing.early
+          ? getString("arxiv-browser-early-papers")
+          : day.month
+            ? formatMonth(day.month)
+            : formatDay(day.listing.date),
       ),
     );
     // A search's month: no count, which would be of the pages fetched so far
@@ -704,6 +711,7 @@ export class ListPane {
       );
     }
 
+    if (day.listing.early) return header;
     const notes: string[] = [];
     let retry = false;
     const loading: string[] = [];
@@ -1014,7 +1022,7 @@ export class ListPane {
   private metaSuffix(entry: BrowserEntry): string {
     const { listing } = entry;
     const parts = [listing.primaryCategory];
-    if (this.sort !== "announcement") {
+    if (!listing.earlyFor && this.sort !== "announcement") {
       // Where the list stands it (the chosen pages' section, if any chosen)
       const section = this.arranged.sectionOf.get(entry) ?? listing.section;
       const tag = SECTION_TAGS[section];
@@ -1077,7 +1085,7 @@ export class ListPane {
   private renderDayIndex(): void {
     const doc = this.doc;
     this.dayIndex.replaceChildren();
-    const days = this.arranged.days;
+    const days = this.arranged.days.filter((day) => !day.listing.early);
     this.dayIndex.hidden = !days.length || days.some((day) => day.month);
     if (this.dayIndex.hidden) return;
     for (const day of days) {

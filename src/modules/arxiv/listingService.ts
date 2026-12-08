@@ -101,14 +101,19 @@ export interface ListingServiceOptions {
 
 export interface ListingLoadOptions {
   signal?: AbortSignal;
+  /** Newest mode: a category page still showing an earlier announcement. */
+  onPreviousNewPage?: (page: SpecDayListing) => void;
+  /** Categories in view, consulted before queuing the next category */
+  priorityCategories?: () => ReadonlySet<string>;
   /** Called with each day as soon as it is loaded */
   onDay?: (day: DayListing) => void;
   /**
    * Called before each request for a day's next category (it may wait
    * 15 s), with the day as far as fetched: the categories not fetched yet
    * are in the state "loading". The newest day (from /new) is passed once a
-   * category's page of that day is fetched; an older day only with papers
-   * (a day without any may have had no announcement). The run's next call of this
+   * category's page of that day is fetched; an older day once a category
+   * is available and an announcement is confirmed (by the index or the
+   * listings themselves). The run's next call of this
    * or `onDay` replaces it (the same day with more categories, or the newer
    * day when an announcement came while loading); a day not replaced was
    * cut short by the end of the run.
@@ -141,7 +146,7 @@ export interface ListingLoadResult {
    */
   previousIssue?: boolean;
   /**
-   * The newest announcement day known (recent index or /new header).
+   * The newest announcement day known from a listing or date link.
    * Catch-up loads no day when its start is later than this.
    */
   newestDay?: IsoDate;
@@ -173,6 +178,15 @@ type SpecResult =
 
 type SpecFailure = Extract<SpecResult, { ok: false }>;
 
+interface RecentIndex {
+  ok: true;
+  dates: IsoDate[];
+  /** A newer announcement is known, but it may not be the newest one */
+  historicalLatest?: IsoDate;
+}
+
+type SpecAnswer = { spec: string; result: SpecResult };
+
 interface LatestBatch {
   /** Newest listing date seen (null when nothing is known at all) */
   date: IsoDate | null;
@@ -201,6 +215,14 @@ class Run {
 
   get refresh(): boolean {
     return this.options.refresh === true;
+  }
+
+  takeNextSpec(pending: string[]): string {
+    const priority = this.options.priorityCategories?.();
+    const index = priority?.size
+      ? pending.findIndex((spec) => priority.has(spec))
+      : -1;
+    return pending.splice(Math.max(0, index), 1)[0];
   }
 
   stop(reason: ListingFailureReason, message: string, date?: IsoDate): void {
@@ -263,6 +285,10 @@ function fetchFailure(error: unknown): SpecFailure {
   return failure("network", String(error));
 }
 
+function confirmsAnnouncement(listing: SpecDayListing): boolean {
+  return listing.total > 0 || listing.source === "new";
+}
+
 export class ListingService {
   private readonly scheduler: ArxivScheduler;
   private readonly store: ListingStore;
@@ -295,8 +321,18 @@ export class ListingService {
   ): Promise<ListingLoadResult> {
     const specs = subscriptionPageSpecs(subscription);
     const run = new Run(options);
+    const expected = latestScheduledListingDate(this.clock.now());
     const batch = await this.latestBatch(run, specs, null, {
       preview: () => true,
+      observe: (result) => {
+        if (
+          result.ok &&
+          result.listing.date < expected &&
+          !options.signal?.aborted
+        ) {
+          options.onPreviousNewPage?.(result.listing);
+        }
+      },
     });
     if (batch.date) {
       run.emit(this.dayFromBatch(batch, batch.date, specs));
@@ -358,6 +394,7 @@ export class ListingService {
         batch,
         expectedNextDay: dates[i - 1],
         preview: true,
+        announced: true,
       });
       run.emit(day);
     }
@@ -503,20 +540,39 @@ export class ListingService {
     // With the newest scheduled listing chosen, its /new pages come first,
     // so that it is shown as soon as possible; the index follows
     let batch: LatestBatch | null = null;
-    if (chosen[0] >= latestScheduledListingDate(this.clock.now())) {
+    const firstDate = chosen[0];
+    let firstAnswer: SpecAnswer | undefined;
+    if (firstDate >= latestScheduledListingDate(this.clock.now())) {
       batch = await this.latestBatch(run, specs, options.newestDay ?? null, {
         preview: isChosen,
       });
     }
     const index = batch
       ? await this.indexAfterBatch(run, specs, batch, isChosen)
-      : await this.recentIndex(run);
+      : await this.recentIndex(run, {
+          historical: {
+            date: firstDate,
+            newestKnown: options.newestDay,
+            probe: async () => {
+              if (!specs.length) return undefined;
+              firstAnswer = await this.probePastDay(run, specs, firstDate);
+              const { result } = firstAnswer;
+              const next = result.ok ? result.listing.nextDay : null;
+              return next && next > firstDate ? next : undefined;
+            },
+          },
+        });
     if (!index) return run.result();
     if (!index.ok) {
       run.stop(index.reason, index.message);
       return run.result();
     }
-    let latest = index.dates[0];
+    const verifiedFirst =
+      firstAnswer?.result.ok && confirmsAnnouncement(firstAnswer.result.listing)
+        ? firstAnswer
+        : undefined;
+    let latest = index.historicalLatest ?? index.dates[0];
+    if (verifiedFirst && firstDate > latest) latest = firstDate;
     if (options.newestDay && options.newestDay > latest) {
       latest = options.newestDay;
     }
@@ -530,10 +586,12 @@ export class ListingService {
     ) {
       batch = await this.latestBatch(run, specs, latest, {
         preview: isChosen,
+        seed: verifiedFirst,
       });
       if (batch.date) latest = batch.date;
     }
-    this.notePreviousIssue(run, latest);
+    if (index.historicalLatest) run.newestDay = latest;
+    else this.notePreviousIssue(run, latest);
     for (const date of chosen) {
       if (run.signal?.aborted) run.stop("cancelled", "Loading cancelled");
       if (run.stopped) break;
@@ -545,14 +603,19 @@ export class ListingService {
         run.emit(this.dayFromBatch(batch, latest, specs));
         continue;
       }
-      const { day, listings } = await this.loadPastDay(run, specs, date, {
+      const { day, noAnnouncement } = await this.loadPastDay(run, specs, date, {
         batch,
+        firstAnswer: date === firstDate ? firstAnswer : undefined,
         preview: true,
+        announced: index.dates.includes(date),
+        checkAnnouncement: true,
       });
-      const check = await this.checkEmptyDay(run, day, listings, index.dates);
-      if (check.shown === "stop") break;
-      if (check.shown) run.emit(day);
-      else (run.noAnnouncementDays ??= []).push(date);
+      if (noAnnouncement) {
+        run.noAnnouncementOn = date;
+        (run.noAnnouncementDays ??= []).push(date);
+      } else {
+        run.emit(day);
+      }
     }
     return run.result();
   }
@@ -568,12 +631,14 @@ export class ListingService {
     specs: readonly string[],
     batch: LatestBatch,
     shown: (date: IsoDate) => boolean,
-  ): Promise<{ ok: true; dates: IsoDate[] } | null> {
+  ): Promise<RecentIndex | null> {
     const newest = batch.date && shown(batch.date) ? batch.date : null;
     const index = run.stopped
       ? null
-      : await this.recentIndex(run, () => {
-          if (newest) run.preview(this.dayFromBatch(batch, newest, specs));
+      : await this.recentIndex(run, {
+          beforeRequest: () => {
+            if (newest) run.preview(this.dayFromBatch(batch, newest, specs));
+          },
         });
     if (index?.ok) return index;
     if (index) run.stop(index.reason, index.message);
@@ -689,6 +754,8 @@ export class ListingService {
     options: {
       reuse?: (marker: NewPageMarker) => boolean;
       preview?: (date: IsoDate) => boolean;
+      seed?: SpecAnswer;
+      observe?: (result: SpecResult) => void;
     } = {},
   ): Promise<LatestBatch> {
     const reuse =
@@ -696,6 +763,7 @@ export class ListingService {
       ((marker: NewPageMarker) =>
         !run.refresh && this.isFresh(marker.fetchedAt, marker.date));
     const results = new Map<string, SpecResult>();
+    if (options.seed) results.set(options.seed.spec, options.seed.result);
     const newest = () => {
       let date = knownLatest;
       for (const result of results.values()) {
@@ -718,31 +786,69 @@ export class ListingService {
       if (!date || !fetched || !preview?.(date)) return;
       run.preview(this.dayFromBatch({ date, results: shown }, date, specs));
     };
-    for (const spec of specs) {
-      results.set(
-        spec,
-        await this.guarded(run, () =>
-          this.fetchNew(run, spec, reuse, showSoFar(spec)),
-        ),
+    const pending = specs.filter((spec) => !results.has(spec));
+    while (pending.length) {
+      const spec = run.takeNextSpec(pending);
+      const result = await this.guarded(run, () =>
+        this.fetchNew(run, spec, reuse, showSoFar(spec)),
       );
+      results.set(spec, result);
+      options.observe?.(result);
     }
 
     const date = newest();
-    for (const spec of specs) {
+    const behindSpecs = specs.filter((spec) => {
       const result = results.get(spec)!;
-      const behind =
+      return (
         (result.ok && date !== null && result.listing.date < date) ||
-        (!result.ok && result.reason === "mixed-dates");
-      if (behind && !run.stopped) {
-        results.set(
-          spec,
-          await this.guarded(run, () =>
-            this.fetchNew(run, spec, () => false, showSoFar(spec)),
-          ),
-        );
-      }
+        (!result.ok && result.reason === "mixed-dates")
+      );
+    });
+    while (behindSpecs.length && !run.stopped) {
+      const spec = run.takeNextSpec(behindSpecs);
+      results.set(
+        spec,
+        await this.guarded(run, () =>
+          this.fetchNew(run, spec, () => false, showSoFar(spec)),
+        ),
+      );
     }
     return { date: newest(), results };
+  }
+
+  /** Use the first category's page to date a cold calendar load. */
+  private async probePastDay(
+    run: Run,
+    specs: readonly string[],
+    date: IsoDate,
+  ): Promise<SpecAnswer> {
+    const spec = run.takeNextSpec([...specs]);
+    const result = await this.guarded(run, async () => {
+      const cached = await this.cachedDay(spec, date);
+      return cached
+        ? { ok: true, listing: cached, fromCache: true }
+        : this.fetchCatchup(run, spec, date, null);
+    });
+    // If there is no next day link, the index may still be required. Show
+    // any papers whose date we have already verified while it is fetched.
+    if (
+      result.ok &&
+      confirmsAnnouncement(result.listing) &&
+      !result.listing.nextDay
+    ) {
+      run.preview(
+        this.buildDay(
+          date,
+          specs.map((item) =>
+            item === spec
+              ? { spec, result }
+              : { spec: item, state: { state: "loading" } },
+          ),
+          false,
+        ),
+      );
+    }
+    return { spec, result };
   }
 
   /**
@@ -774,7 +880,7 @@ export class ListingService {
   /**
    * A day older than the newest one: each spec from the batch of /new pages
    * when its page shows this day, else from the cache, else from /catchup.
-   * `preview`: the day as far as fetched is shown before each spec's request.
+   * Cached categories are available before the first network request.
    */
   private async loadPastDay(
     run: Run,
@@ -784,40 +890,18 @@ export class ListingService {
       batch?: LatestBatch | null;
       expectedNextDay?: IsoDate;
       preview?: boolean;
+      announced?: boolean;
+      firstAnswer?: SpecAnswer;
+      checkAnnouncement?: boolean;
     },
-  ): Promise<{ day: DayListing; listings: SpecDayListing[] }> {
-    const states: DayState[] = [];
-    const listings: SpecDayListing[] = [];
-    for (const [index, spec] of specs.entries()) {
-      // Only with papers: a day without any may have had no announcement
-      const showSoFar = context.preview
-        ? () => {
-            const day = this.buildDay(
-              date,
-              [
-                ...states,
-                ...specs.slice(index).map(
-                  (rest): DayState => ({
-                    spec: rest,
-                    state: { state: "loading" },
-                  }),
-                ),
-              ],
-              false,
-            );
-            if (day.entries.length) run.preview(day);
-          }
-        : undefined;
-      const fromBatch = context.batch?.results.get(spec);
-      let result: SpecResult =
-        fromBatch?.ok && fromBatch.listing.date === date
-          ? fromBatch
-          : await this.guarded(run, () =>
-              this.fetchCatchup(run, spec, date, true, showSoFar),
-            );
-      const nextDay = result.ok ? result.listing.nextDay : undefined;
+  ): Promise<{
+    day: DayListing;
+    listings: SpecDayListing[];
+    noAnnouncement?: boolean;
+  }> {
+    const checked = (spec: string, result: SpecResult): DayState => {
+      const nextDay = result.ok && result.listing.nextDay;
       if (
-        result.ok &&
         nextDay &&
         context.expectedNextDay &&
         nextDay !== context.expectedNextDay
@@ -827,10 +911,68 @@ export class ListingService {
           `The page's next day is ${nextDay}, the date index says ${context.expectedNextDay}`,
         );
       }
-      if (result.ok) listings.push(result.listing);
-      states.push({ spec, result });
+      return { spec, result };
+    };
+    const states = await Promise.all(
+      specs.map(async (spec): Promise<DayState> => {
+        const fromBatch = context.batch?.results.get(spec);
+        if (fromBatch?.ok && fromBatch.listing.date === date) {
+          return checked(spec, fromBatch);
+        }
+        if (context.firstAnswer?.spec === spec) {
+          return checked(spec, context.firstAnswer.result);
+        }
+        const cached = await this.cachedDay(spec, date);
+        return cached
+          ? checked(spec, { ok: true, listing: cached, fromCache: true })
+          : { spec, state: { state: "loading" } };
+      }),
+    );
+    if (run.signal?.aborted) run.stop("cancelled", "Loading cancelled");
+    const pending = states.flatMap((item) =>
+      "result" in item ? [] : [item.spec],
+    );
+    let announced = context.announced;
+    let checkedAnnouncement = false;
+    for (;;) {
+      const available = states.flatMap((item) =>
+        "result" in item && item.result.ok ? [item.result.listing] : [],
+      );
+      announced ||= available.some(confirmsAnnouncement);
+      if (
+        !announced &&
+        !checkedAnnouncement &&
+        context.checkAnnouncement &&
+        available.length &&
+        !run.stopped
+      ) {
+        checkedAnnouncement = true;
+        announced = await this.announcementFromPreviousDay(
+          run,
+          available[0].spec,
+          date,
+        );
+        if (announced === false) {
+          return {
+            day: this.buildDay(date, states, false),
+            listings: available,
+            noAnnouncement: true,
+          };
+        }
+      }
+      if (!pending.length) {
+        return { day: this.buildDay(date, states, false), listings: available };
+      }
+      if (context.preview && announced && available.length) {
+        const day = this.buildDay(date, states, false);
+        run.preview(day);
+      }
+      const spec = run.takeNextSpec(pending);
+      states[specs.indexOf(spec)] = checked(
+        spec,
+        await this.guarded(run, () => this.fetchCatchup(run, spec, date, null)),
+      );
     }
-    return { day: this.buildDay(date, states, false), listings };
   }
 
   /** Merge the specs' listings of one day */
@@ -935,8 +1077,8 @@ export class ListingService {
     let lastFailure: SpecFailure | null = null;
     for (const spec of specs) {
       if (run.stopped) return null;
-      const result = await this.guarded(run, () =>
-        this.fetchCatchup(run, spec, date, false),
+      const result = await this.guarded(run, async () =>
+        this.fetchCatchup(run, spec, date, await this.cachedDay(spec, date)),
       );
       // Only a page just fetched shows the current link
       if (result.ok && !result.fetchFailed)
@@ -975,14 +1117,14 @@ export class ListingService {
       let found = false;
       let lastFailure: SpecFailure | null = null;
       for (const spec of specs) {
-        const cached = await this.store.getDay(spec, date);
+        const cached = await this.cachedDay(spec, date);
         if (cached?.source === "catchup" && cached.nextDay) {
           next = cached.nextDay;
           found = true;
           break;
         }
         const result = await this.guarded(run, () =>
-          this.fetchCatchup(run, spec, date, false, beforeRequest),
+          this.fetchCatchup(run, spec, date, cached, beforeRequest),
         );
         // Only a page just fetched shows the current link
         if (result.ok && !result.fetchFailed) {
@@ -1110,21 +1252,26 @@ export class ListingService {
     return fetched;
   }
 
+  private cachedDay(
+    spec: string,
+    date: IsoDate,
+  ): Promise<SpecDayListing | null> {
+    return isWithinRetention(date, this.clock.now())
+      ? this.store.getDay(spec, date)
+      : Promise.resolve(null);
+  }
+
   /**
-   * A spec's /catchup pages of `date`; `reuse`: a cached copy will do.
+   * A spec's /catchup pages of `date`, with a cached copy as fallback.
    * `beforeRequest` is called when the pages are to be requested.
    */
   private async fetchCatchup(
     run: Run,
     spec: string,
     date: IsoDate,
-    reuse: boolean,
+    cached: SpecDayListing | null,
     beforeRequest?: () => void,
   ): Promise<SpecResult> {
-    const cached = isWithinRetention(date, this.clock.now())
-      ? await this.store.getDay(spec, date)
-      : null;
-    if (reuse && cached) return { ok: true, listing: cached, fromCache: true };
     beforeRequest?.();
     const fetched = await this.fetchPages(run, spec, { kind: "catchup", date });
     if (fetched.ok) {
@@ -1223,11 +1370,46 @@ export class ListingService {
   ): Promise<
     { ok: true; announced: boolean; nextDay: IsoDate | null } | SpecFailure
   > {
+    const summary = await this.catchupSummary(run, INDEX_ARCHIVE, date);
+    if (!summary.ok) return summary;
+    return {
+      ok: true,
+      announced: summary.page.total > 0,
+      nextDay: summary.page.nextDay ?? null,
+    };
+  }
+
+  /**
+   * Catch-up's next-day link comes from arXiv's global announcement dates.
+   * The preceding calendar day's link either reaches this date or skips it.
+   * A missing link or a failed request leaves the date unconfirmed.
+   */
+  private async announcementFromPreviousDay(
+    run: Run,
+    spec: string,
+    date: IsoDate,
+  ): Promise<boolean | undefined> {
+    const previous = addDays(date, -1);
+    const cached = await this.cachedDay(spec, previous);
+    if (cached?.nextDay && cached.nextDay >= date)
+      return cached.nextDay === date;
+    if (previous < earliestCatchupDate(this.clock.now())) return undefined;
+    const summary = await this.catchupSummary(run, spec, previous);
+    const nextDay = summary.ok ? summary.page.nextDay : null;
+    return nextDay && nextDay >= date ? nextDay === date : undefined;
+  }
+
+  /** The first catch-up page without abstracts, for date checks. */
+  private async catchupSummary(
+    run: Run,
+    spec: string,
+    date: IsoDate,
+  ): Promise<{ ok: true; page: ListingPage } | SpecFailure> {
     if (run.signal?.aborted) run.stop("cancelled", "Loading cancelled");
     if (run.stopped) {
       return failure(run.stopped.reason, "Not requested: loading stopped");
     }
-    const url = `${ARXIV}/catchup/${INDEX_ARCHIVE}/${date}?abs=False`;
+    const url = `${ARXIV}/catchup/${spec}/${date}?abs=False`;
     try {
       const response = await this.scheduler.request(url, {
         signal: run.signal,
@@ -1239,11 +1421,7 @@ export class ListingService {
       if (page.date !== date) {
         return failure("parse", `${url} shows ${page.date}`);
       }
-      return {
-        ok: true,
-        announced: page.total > 0,
-        nextDay: page.nextDay ?? null,
-      };
+      return { ok: true, page };
     } catch (error) {
       if (error instanceof ListingParseError) {
         return failure("parse", `${url}: ${error.message}`);
@@ -1255,26 +1433,54 @@ export class ListingService {
   }
 
   /**
-   * The dates of the recent index (newest first), cached like /new;
-   * `beforeRequest` is called when it is to be requested
+   * The dates of the recent index (newest first), cached like /new.
+   * Historical dates only need a known newer announcement.
    */
   private async recentIndex(
     run: Run,
-    beforeRequest?: () => void,
-  ): Promise<{ ok: true; dates: IsoDate[] } | SpecFailure> {
+    options: {
+      beforeRequest?: () => void;
+      historical?: {
+        date: IsoDate;
+        newestKnown?: IsoDate;
+        probe: () => Promise<IsoDate | undefined>;
+      };
+    } = {},
+  ): Promise<RecentIndex | SpecFailure> {
     const cached = await this.store.getRecentIndex(INDEX_ARCHIVE);
-    if (
-      cached &&
-      !run.refresh &&
-      this.isFresh(cached.fetchedAt, cached.dates[0])
-    ) {
-      return { ok: true, dates: cached.dates };
+    if (!run.refresh) {
+      if (cached && this.isFresh(cached.fetchedAt, cached.dates[0])) {
+        return { ok: true, dates: cached.dates };
+      }
+      const { historical } = options;
+      if (historical) {
+        if (cached && historical.date < cached.dates[0]) {
+          return {
+            ok: true,
+            dates: cached.dates,
+            historicalLatest: cached.dates[0],
+          };
+        }
+        const newer =
+          historical.newestKnown && historical.date < historical.newestKnown
+            ? historical.newestKnown
+            : await historical.probe();
+        if (newer) {
+          return {
+            ok: true,
+            dates: cached?.dates ?? [],
+            historicalLatest: newer,
+          };
+        }
+        if (run.stopped)
+          return failure(run.stopped.reason, run.stopped.message);
+      }
     }
     const fetchedAt = this.clock.now();
     const url = `${ARXIV}/list/${INDEX_ARCHIVE}/recent?show=25`;
     let fetched: { ok: true; dates: IsoDate[] } | SpecFailure;
     try {
-      beforeRequest?.();
+      options.beforeRequest?.();
       const response = await this.scheduler.request(url, {
         signal: run.signal,
       });
@@ -1310,9 +1516,7 @@ export class ListingService {
 }
 
 /** A spec's state for buildDay: fetched (or not), or a stale /new page */
-type DayState =
-  | { spec: string; result: SpecResult }
-  | { spec: string; state: SpecDayState };
+type DayState = SpecAnswer | { spec: string; state: SpecDayState };
 
 function messageOf(error: unknown): string {
   return error instanceof Error ? error.message : String(error);

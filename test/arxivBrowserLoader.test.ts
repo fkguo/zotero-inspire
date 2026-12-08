@@ -2,6 +2,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { ArxivScheduler } from "../src/modules/arxiv/arxivFetch";
 import { ListingService } from "../src/modules/arxiv/listingService";
 import { MemoryListingStore } from "../src/modules/arxiv/listingStore";
+import type { ArxivListingEntry } from "../src/modules/arxiv/listingTypes";
 import {
   ListingLoader,
   thisWeekDays,
@@ -105,6 +106,83 @@ beforeEach(() => {
 afterEach(() => vi.unstubAllGlobals());
 
 describe("arXiv browser loading", () => {
+  it("cancels outstanding early discovery when switching away from newest", async () => {
+    const { clock, service } = setup("2026-09-28T02:00:00Z");
+    let finish: ((entries: ArxivListingEntry[]) => void) | undefined;
+    let signal: AbortSignal | undefined;
+    const loader = new ListingLoader(
+      service,
+      vi.fn(),
+      clock,
+      undefined,
+      undefined,
+      (_previous, _date, options) => {
+        signal = options.signal;
+        return new Promise((resolve) => {
+          finish = resolve;
+        });
+      },
+    );
+    const first = loader.load(hepPh, { kind: "newest" });
+    await clock.run(first);
+    expect(finish).toBeDefined();
+    expect(loader.running).toBe(false);
+    expect(loader.checkingEarly).toBe(true);
+    expect(loader.choiceDates).toEqual(["2026-09-25"]);
+    const next = loader.load(hepPh, { kind: "days", dates: ["2026-09-24"] });
+    expect(signal?.aborted).toBe(true);
+    finish?.([]);
+    await clock.run(next);
+    await first;
+    expect(loader.displayDays.map(({ date }) => date)).toEqual(["2026-09-24"]);
+    expect(loader.checkingEarly).toBe(false);
+  });
+
+  it("cancels one category's supplements when its official page catches up within the same run", async () => {
+    const { clock, site, service } = setup("2026-09-28T02:00:00Z");
+    const expected = "2026-09-28";
+    site.html(
+      LIST_URL("hep-th"),
+      newPageHtml("hep-th", expected, day("hep-th")),
+    );
+    site.page(LIST_URL("hep-ph"), (attempt) => ({
+      text: newPageHtml(
+        "hep-ph",
+        attempt === 1 ? "2026-09-25" : expected,
+        day("hep-ph"),
+      ),
+    }));
+    let signal: AbortSignal | undefined;
+    let finish: ((entries: ArxivListingEntry[]) => void) | undefined;
+    const loader = new ListingLoader(
+      service,
+      vi.fn(),
+      clock,
+      undefined,
+      undefined,
+      (_previous, _expected, options) => {
+        signal = options.signal;
+        return new Promise((resolve) => {
+          finish = resolve;
+        });
+      },
+    );
+    await clock.run(
+      loader.load(
+        { ...hepPh, categories: ["hep-ph", "hep-th"] },
+        { kind: "newest" },
+      ),
+    );
+    expect(signal?.aborted).toBe(true);
+    expect(loader.running).toBe(false);
+    expect(loader.checkingEarly).toBe(false);
+    expect(loader.days[0]).toMatchObject({
+      date: expected,
+      status: "complete",
+    });
+    finish?.([]);
+  });
+
   it("loads the newest day and reports when it is done", async () => {
     const { clock, loader, onChange } = setup();
     const done = loader.load(hepPh, { kind: "newest" });
@@ -175,12 +253,24 @@ describe("arXiv browser loading", () => {
     expect(dates(loader)).toEqual([...DAYS].reverse());
   });
 
+  it("requests a past day directly once the window has shown a newer announcement", async () => {
+    const { clock, site, loader } = setup();
+    await clock.run(loader.load(hepPh, { kind: "newest" }));
+    const date = "2026-09-24";
+    await clock.run(loader.load(hepPh, { kind: "days", dates: [date] }));
+    expect(dates(loader)).toEqual([date]);
+    expect(site.sent.map(({ url }) => url)).toEqual([
+      LIST_URL("hep-ph"),
+      CATCHUP_URL("hep-ph", date),
+    ]);
+  });
+
   it("keeps the days loaded when cancelled, and continues with the days not loaded", async () => {
     const { clock, site, loader } = setup();
     const picked = { kind: "days" as const, dates: DAYS.slice(0, 4) };
     const running = loader.load(hepPh, picked);
-    // The index, 24 and 23 Sep at 15 s intervals; cancel while 22 Sep waits
-    await clock.advanceBy(35000);
+    // 24 and 23 Sep at 15 s intervals; cancel while 22 Sep waits
+    await clock.advanceBy(20000);
     expect(dates(loader)).toEqual(["2026-09-24", "2026-09-23"]);
     loader.cancel();
     await clock.run(running);
@@ -430,20 +520,18 @@ describe("arXiv browser loading", () => {
     expect(site.count(LIST_URL("hep-ph"))).toBe(newPages);
   });
 
-  it("keeps the days listed when a continuation stops before its days were known, and goes on with the same days", async () => {
-    // Sunday 20:30 in New York: the index still ends Friday, so it is fetched
-    // again after 10 minutes
+  it("keeps the days listed when a continuation is cancelled in its first request", async () => {
     const { clock, site, loader } = setup("2026-09-28T00:30:00Z");
     const running = loader.load(hepPh, {
       kind: "days",
       dates: ["2026-09-24", "2026-09-23", "2026-09-22"],
     });
-    // The index at 0 s, 24 Sep at 15.8 s; cancel while 23 Sep waits
-    await clock.advanceBy(20000);
+    // 24 Sep at 0 s; cancel while 23 Sep waits
+    await clock.advanceBy(5000);
     expect(dates(loader)).toEqual(["2026-09-24"]);
     loader.cancel();
     await clock.run(running);
-    // Eleven minutes later the index is fetched again; cancelled meanwhile
+    // The 23 Sep request starts when the load is continued later
     await clock.advanceBy(11 * 60 * 1000);
     const continuing = loader.continueLoading();
     await clock.advanceBy(200);
@@ -591,8 +679,8 @@ describe("arXiv browser loading", () => {
       catchupPageHtml("hep-ph", "2026-09-16", [], "2026-09-17"),
     );
     site.html(
-      "https://arxiv.org/catchup/math/2026-09-16?abs=False",
-      catchupPageHtml("math", "2026-09-16", [], "2026-09-17"),
+      "https://arxiv.org/catchup/hep-ph/2026-09-15?abs=False",
+      catchupPageHtml("hep-ph", "2026-09-15", day("hep-ph"), "2026-09-17"),
     );
     await clock.run(
       loader.load(hepPh, {
@@ -751,8 +839,8 @@ describe("a day shown while its categories are fetched", () => {
       dates: ["2026-09-23", "2026-09-24"],
     };
     const done = loader.load(two, picked);
-    // The index at 0 s, 24 Sep at 15 and 30 s, hep-ph of 23 Sep at 45 s
-    await clock.advanceBy(50000);
+    // 24 Sep at 0 and 15 s, hep-ph of 23 Sep at 30 s
+    await clock.advanceBy(35000);
     expect(states(loader)).toEqual([
       "hep-ph complete, hep-th complete",
       "hep-ph complete, hep-th loading",
@@ -864,8 +952,8 @@ describe("days read", () => {
       catchupPageHtml("hep-ph", "2026-09-16", [], "2026-09-17"),
     );
     env.site.html(
-      "https://arxiv.org/catchup/math/2026-09-16?abs=False",
-      catchupPageHtml("math", "2026-09-16", [], "2026-09-17"),
+      "https://arxiv.org/catchup/hep-ph/2026-09-15?abs=False",
+      catchupPageHtml("hep-ph", "2026-09-15", day("hep-ph"), "2026-09-17"),
     );
     await env.clock.run(
       loader.load(hepPh, { kind: "days", dates: ["2026-09-16", "2026-09-17"] }),

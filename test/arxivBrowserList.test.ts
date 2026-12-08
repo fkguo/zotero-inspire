@@ -20,6 +20,7 @@ import { ArxivScheduler } from "../src/modules/arxiv/arxivFetch";
 import { ListingService } from "../src/modules/arxiv/listingService";
 import { MemoryListingStore } from "../src/modules/arxiv/listingStore";
 import {
+  apiAuthor,
   LISTING_SECTIONS,
   type ArxivListingEntry,
   type DayListing,
@@ -27,10 +28,7 @@ import {
 } from "../src/modules/arxiv/listingTypes";
 import type { QuickFilterType } from "../src/modules/inspire/constants";
 import { parseSearchFeed } from "../src/modules/arxiv/arxivApi";
-import {
-  apiAuthor,
-  searchResultEntry,
-} from "../src/modules/arxiv/browser/SearchLoader";
+import { searchResultEntry } from "../src/modules/arxiv/browser/SearchLoader";
 import { arxivCitationKey } from "../src/modules/arxiv/citationKey";
 import { htmlDocument, readArxivFixture, xmlDocument } from "./arxivFixtures";
 import { LIST_URL, SimulatedArxiv } from "./arxivSite";

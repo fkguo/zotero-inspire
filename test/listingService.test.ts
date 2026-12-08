@@ -1742,13 +1742,17 @@ describe("a day shown while its categories are fetched", () => {
   it("is passed for the newest day only once a category's page of that day is fetched", async () => {
     const { clock, site, service } = setup();
     // arXiv is late: the index and /new still end on Thursday, so a choice
-    // of Thursday asks the index first and knows the date before /new
+    // of Thursday checks the index when the first catch-up listing is empty
     serveDays(
       site,
       SPECS,
       ["2026-09-21", "2026-09-22", "2026-09-23"],
       "2026-09-24",
       ["2026-09-24", "2026-09-23", "2026-09-22", "2026-09-21", "2026-09-18"],
+    );
+    site.html(
+      CATCHUP_URL("hep-ph", "2026-09-24"),
+      catchupPageHtml("hep-ph", "2026-09-24", [], null),
     );
     // hep-ph's /new fails: Thursday is not shown on that alone
     site.page(LIST_URL("hep-ph"), { status: 500, text: "error" });
@@ -1758,13 +1762,16 @@ describe("a day shown while its categories are fetched", () => {
         onPartialDay: (day) => partial.push(day),
       }),
     );
-    expect(site.sent[0].url).toBe(INDEX_URL);
+    expect(site.sent.slice(0, 2).map(({ url }) => url)).toEqual([
+      CATCHUP_URL("hep-ph", "2026-09-24"),
+      INDEX_URL,
+    ]);
     expect(partial.map(states)).toEqual([
       ["hep-ph failed", "hep-th complete", "hep-lat loading"],
     ]);
   });
 
-  it("is passed for an older day only once it has papers", async () => {
+  it("is passed for a confirmed older announcement even if its first category is empty", async () => {
     const { clock, site, service } = setup();
     serveDays(site, SPECS, INDEX.slice(1).reverse(), "2026-09-25");
     // hep-ph had no papers on 23 September
@@ -1772,14 +1779,26 @@ describe("a day shown while its categories are fetched", () => {
       CATCHUP_URL("hep-ph", "2026-09-23"),
       catchupPageHtml("hep-ph", "2026-09-23", [], NEXT["2026-09-23"]),
     );
+    const previousUrl = "https://arxiv.org/catchup/hep-ph/2026-09-22?abs=False";
+    site.html(
+      previousUrl,
+      catchupPageHtml("hep-ph", "2026-09-22", [], "2026-09-23"),
+    );
     const partial: DayListing[] = [];
     await clock.run(
       service.loadDays(SPECS, ["2026-09-23"], {
         onPartialDay: (day) => partial.push(day),
       }),
     );
-    expect(partial.map(states)).toEqual([
-      ["hep-ph complete", "hep-th complete", "hep-lat loading"],
+    expect(partial.map((day) => [...states(day), day.entries.length])).toEqual([
+      ["hep-ph complete", "hep-th loading", "hep-lat loading", 0],
+      ["hep-ph complete", "hep-th complete", "hep-lat loading", 4],
+    ]);
+    expect(site.sent.map(({ url }) => url)).toEqual([
+      CATCHUP_URL("hep-ph", "2026-09-23"),
+      previousUrl,
+      CATCHUP_URL("hep-th", "2026-09-23"),
+      CATCHUP_URL("hep-lat", "2026-09-23"),
     ]);
   });
 
@@ -1996,6 +2015,7 @@ describe("the days a stopped recent run had not loaded", () => {
 });
 
 describe("loadDays", () => {
+  const specs = ["hep-ph", "hep-th", "hep-lat"];
   /**
    * The real math index and hep-ph pages of 25 September (/new) and
    * 21 September (catch-up); built catch-up pages between them
@@ -2052,6 +2072,47 @@ describe("loadDays", () => {
     expect(site.sent.length).toBe(before);
   });
 
+  it("shows a cold past day's first category before the next request without fetching the index", async () => {
+    const { clock, site, service } = setup();
+    const date = "2026-09-24";
+    serveDays(site, specs, INDEX.slice(1).reverse(), "2026-09-25");
+    const started = clock.now();
+    const partialAt: number[] = [];
+    const result = await clock.run(
+      service.loadDays(specs, [date], {
+        onPartialDay: () => partialAt.push(clock.now() - started),
+      }),
+    );
+
+    expect(site.sent.map(({ url }) => url)).toEqual(
+      specs.map((spec) => CATCHUP_URL(spec, date)),
+    );
+    expect(partialAt[0]).toBeLessThan(15000);
+    expect(clock.now() - started).toBeGreaterThan(30000);
+    expect(summary(result.days)).toEqual(["2026-09-24 complete 12"]);
+  });
+
+  it("keeps papers from the first catch-up page if it turns out to be the newest day", async () => {
+    const { clock, site, service } = setup();
+    const date = "2026-09-24";
+    serveDays(site, ["hep-ph", "hep-th"], [], date, [date, ...INDEX.slice(2)]);
+    const started = clock.now();
+    const partialAt: number[] = [];
+    const result = await clock.run(
+      service.loadDays(["hep-ph", "hep-th"], [date], {
+        onPartialDay: () => partialAt.push(clock.now() - started),
+      }),
+    );
+    expect(partialAt[0]).toBeLessThan(15000);
+    expect(site.sent.map(({ url }) => url)).toEqual([
+      CATCHUP_URL("hep-ph", date),
+      INDEX_URL,
+      LIST_URL("hep-th"),
+    ]);
+    expect(result.days[0].latest).toBe(true);
+    expect(summary(result.days)).toEqual(["2026-09-24 complete 8"]);
+  });
+
   it("asks /new once more for the newest chosen day when it was announced between /new and the index", async () => {
     // Sunday 20:00:10 in New York: Monday is being announced; hep-ph's /new
     // still shows Friday, the index fetched 15 s later shows Monday
@@ -2087,16 +2148,66 @@ describe("loadDays", () => {
       CATCHUP_URL("hep-ph", "2026-09-08"),
       readArxivFixture("catchup-hep-ph-2026-09-08-holiday-noabs.html"),
     );
-    // The math archive has papers on every announcement day, not on 8 Sep
+    // The previous calendar day's global link skips 8 Sep.
     site.html(
-      "https://arxiv.org/catchup/math/2026-09-08?abs=False",
-      catchupPageHtml("math", "2026-09-08", [], "2026-09-09"),
+      "https://arxiv.org/catchup/hep-ph/2026-09-07?abs=False",
+      catchupPageHtml("hep-ph", "2026-09-07", smallDay("hep-ph"), "2026-09-09"),
     );
     const result = await clock.run(
       service.loadDays(["hep-ph"], ["2026-09-08", "2026-09-22"]),
     );
     expect(summary(result.days)).toEqual(["2026-09-22 complete 4"]);
     expect(result.noAnnouncementDays).toEqual(["2026-09-08"]);
+    expect(result.stopped).toBeUndefined();
+  });
+
+  it("skips the remaining categories when the global next-day link confirms a holiday", async () => {
+    const { clock, site, service } = setup();
+    const categories = [
+      "hep-ph",
+      "hep-ex",
+      "hep-lat",
+      "nucl-th",
+      "nucl-ex",
+      "hep-th",
+    ];
+    const holiday = "2026-09-08";
+    const previous = "https://arxiv.org/catchup/hep-ph/2026-09-07?abs=False";
+    site.html(
+      CATCHUP_URL("hep-ph", holiday),
+      catchupPageHtml("hep-ph", holiday, [], "2026-09-09"),
+    );
+    site.html(
+      previous,
+      catchupPageHtml("hep-ph", "2026-09-07", [], "2026-09-09"),
+    );
+
+    const result = await clock.run(service.loadDays(categories, [holiday]));
+
+    expect(result.days).toEqual([]);
+    expect(result.noAnnouncementDays).toEqual([holiday]);
+    expect(result.stopped).toBeUndefined();
+    expect(site.sent.map(({ url }) => url)).toEqual([
+      CATCHUP_URL("hep-ph", holiday),
+      previous,
+    ]);
+  });
+
+  it("continues loading categories when an empty first page cannot settle the date", async () => {
+    const { clock, site, service } = setup();
+    const date = "2026-09-24";
+    const previous = "https://arxiv.org/catchup/hep-ph/2026-09-23?abs=False";
+    serveDays(site, specs, [date], "2026-09-25");
+    site.html(
+      CATCHUP_URL("hep-ph", date),
+      catchupPageHtml("hep-ph", date, [], "2026-09-25"),
+    );
+    site.page(previous, { status: 500 });
+
+    const result = await clock.run(service.loadDays(specs, [date]));
+
+    expect(summary(result.days)).toEqual(["2026-09-24 complete 8"]);
+    expect(result.noAnnouncementDays).toBeUndefined();
     expect(result.stopped).toBeUndefined();
   });
 

@@ -897,21 +897,23 @@ A separate window (`chrome://zoteroinspire/content/arxivBrowser.xhtml`) for read
 
 - Calendar (`DayPicker.ts`): Monday–Friday listing days within arXiv's 90-day catch-up range, weeks starting on Monday. Click / Ctrl/Cmd+click / Shift+click as above; picked days load on **Load**. Presets load at once: newest day, last 5 announcement days, this week, unread days. The window opens with `arxiv_browser_open_days` ("newest", "recent", "week").
 - Sources (`listingService.ts`): `/list/<cat>/new` for the newest day; `/list/math/recent` as the index of the last announcement days; `/catchup` for older days.
-- The newest day is fetched first, before the date index. A day is shown as soon as its first category arrives; later categories are merged in, keeping the reader's position ("Still fetching: …").
+- The newest scheduled day is fetched before the date index. On a cold load of an earlier calendar date, the browser requests the first category's catch-up page first. Its next-announcement link can establish that the date is historical and supply the category's listing in the same request. Cached category listings are read together before requesting missing categories. Category chips give priority to selected categories when the browser queues the next category. Results are merged in subscription order, keeping the reader's position ("Still fetching: …").
+- If the first available category listing for an unconfirmed date is empty, the browser can check the preceding calendar day's global next-announcement link. A link that skips the selected date confirms a day without an announcement, so the remaining categories can be skipped. If the link cannot settle the date, the browser continues loading the subscribed categories.
 - Estimated requests: newest = N categories, last 5 days = 1 + 5N, other days = 1 + N per day, at 15 s each.
 - Failed or stale categories get **Retry**; a stopped load offers **Continue** for the days not loaded; days without an announcement are reported.
 
 ### 15.4 arXiv Requests and Cache
 
-| Host               | Minimum interval | Timeout           | Used for                                    |
-| ------------------ | ---------------- | ----------------- | ------------------------------------------- |
-| `arxiv.org`        | 15 s             | 60 s (PDFs 120 s) | listing pages, PDFs, BibTeX, HTML snapshots |
-| `export.arxiv.org` | 3 s              | 30 s              | API metadata of papers, search              |
+| Host                                   | Minimum interval | Timeout           | Used for                                    |
+| -------------------------------------- | ---------------- | ----------------- | ------------------------------------------- |
+| `arxiv.org`                            | 15 s             | 60 s (PDFs 120 s) | listing pages, PDFs, BibTeX, HTML snapshots |
+| `export.arxiv.org`, `oaipmh.arxiv.org` | 3 s (shared)     | 30 s              | API metadata, search, and early papers      |
 
 - The HTML pane's page (15.9) is loaded by its `<browser>` at once, outside these queues.
-- One serial queue per host for the whole plugin (`arxivFetch.ts`). A `429`/`503` with Retry-After pauses the queue until then and retries once; a second one, one without Retry-After, or a `403` fails the request and those queued behind it.
+- The web pages have one serial queue and the two metadata APIs share another (`arxivFetch.ts`). A `429`/`503` with Retry-After pauses the queue until then and retries once; a second one, one without Retry-After, or a `403` fails the request and those queued behind it.
 - Listings are stored in `localCache` type `arxiv_listing`: each category's checked listing per day (`day_<spec>_<date>`) for 100 days (`LISTING_RETENTION_DAYS`), the `/new` date seen, and the recent-days index.
-- `/new` and the recent index are reused until a scheduled announcement (20:00 America/New_York, Sunday–Thursday) has passed since they were fetched; if arXiv is late, they are fetched again after 10 min. Reopening the window therefore needs no request. **Reload** fetches the newest listing again; other days come from the cache. A failed fetch falls back to the cached copy.
+- `/new` and the recent index are reused until a scheduled announcement (20:00 America/New_York, Sunday–Thursday) has passed since they were fetched; if arXiv is late, they are fetched again after 10 min. Reopening the window therefore needs no request. When this window or the cached index has already confirmed an announcement newer than every selected date, loading those dates can start without fetching the index. **Reload** fetches the newest listing again; other days come from the cache. A failed fetch falls back to the cached copy.
+- In **Newest day**, a category still showing an older issue triggers an Open Archives Initiative Protocol for Metadata Harvesting (OAI-PMH) query. `earlyListing.ts` screens for recent first versions and fetches their display metadata from the arXiv API by explicit version. A response with a different version or submission timestamp is excluded. **Reload** becomes available when the official listing load finishes, and an official category page cancels the corresponding early lookup. Only official listings set announcement dates and update the calendar and reading state.
 
 ### 15.5 Reading State
 
@@ -928,6 +930,7 @@ A separate window (`chrome://zoteroinspire/content/arxivBrowser.xhtml`) for read
 - Filter box (150 ms debounce): authors, title, ID, categories, comments, journal reference with its abbreviations, abstract; accents normalized. Shares its history with the References panel.
 - Quick filters: Local items, Online items, ≤10 Authors (a collaboration is not counted as an author), Published (journal reference), arXiv only. The panel's citation, recency, review and related-item filters are not offered, as they need INSPIRE data or the panel's current item.
 - In-library marks: `findItemsByArxivs()` on the library index (all libraries, trash and feeds excluded); recomputed when the index changes.
+- **Add note or tags…** in the detail pane checks which library copies are editable. The selected copy receives a Zotero child note or additional tags, with both changes saved in a single transaction when requested together. The dialog can be moved by dragging its title.
 - Author card: the paper's INSPIRE record (one search per paper by arXiv ID) identifies authors; otherwise the local card. No search by name.
 - Version chooser: for a paper with several versions, the detail pane's version is a `<select>` of v1…vN. The newest comes from the listing; an older one is fetched once from the arXiv API (`id_list=<id>v<k>`, kept per window) and shown with its own title, authors, abstract, comments, journal reference and submission date (the API's `updated`). PDF opens a library PDF naming that version (URL or title "arXiv preprint PDF vN"; for the newest also one naming no version), else arXiv's PDF of that version; HTML and Save refer to that version.
 - Status area: loading status with countdown to the next arXiv request; INSPIRE completion line (15.9).

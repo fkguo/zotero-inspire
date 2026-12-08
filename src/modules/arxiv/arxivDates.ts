@@ -216,3 +216,13 @@ export function latestScheduledListingDate(nowMs: number): IsoDate {
   }
   throw new Error("No scheduled announcement in the last week");
 }
+
+/** Submission deadline of the issue before the given listing day */
+export function previousListingDeadline(date: IsoDate): number {
+  const previous = latestScheduledListingDate(isoDateToMs(date) - 1);
+  const announcement = addDays(previous, -1);
+  // Sunday's issue closes Friday at 14:00 New York time.
+  const deadline =
+    weekdayOf(announcement) === 0 ? addDays(announcement, -2) : announcement;
+  return announcementInstant(deadline) - 6 * 60 * 60 * 1000;
+}

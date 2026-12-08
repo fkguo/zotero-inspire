@@ -22,8 +22,17 @@ import {
   type IsoDate,
 } from "../arxivDates";
 import { systemClock, type Clock } from "../arxivFetch";
-import type { ListingLoadResult, ListingService } from "../listingService";
-import type { DayListing } from "../listingTypes";
+import type { FindEarlyPapers } from "../earlyListing";
+import type {
+  ListingLoadOptions,
+  ListingLoadResult,
+  ListingService,
+} from "../listingService";
+import type {
+  ArxivListingEntry,
+  DayListing,
+  SpecDayListing,
+} from "../listingTypes";
 import type { ArxivSubscription } from "./subscriptions";
 
 /** The days the window lists */
@@ -59,10 +68,18 @@ interface Run {
   controller: AbortController | undefined;
 }
 
+interface EarlyQuery {
+  controller: AbortController | undefined;
+}
+
 export class ListingLoader {
   private subscription: ArxivSubscription | null = null;
   private chosen: DaySelection = { kind: "newest" };
   private loaded: DayListing[] = [];
+  private earlyFor: IsoDate | undefined;
+  private readonly earlyBySpec = new Map<string, ArxivListingEntry[]>();
+  private readonly earlyQueries = new Map<string, EarlyQuery>();
+  private early: DayListing | undefined;
   private run: Run | null = null;
   private generation = 0;
   /** What the last load or continuation reported */
@@ -74,7 +91,7 @@ export class ListingLoader {
    * this week's) until a run names those it had not loaded
    */
   private pending: IsoDate[] | undefined;
-  /** The newest announcement day the runs of the choice found */
+  /** The newest announcement day confirmed in this window */
   private newestDay: IsoDate | undefined;
   /**
    * The place in the list of the day shown while its categories are fetched:
@@ -96,6 +113,8 @@ export class ListingLoader {
       subscription: ArxivSubscription,
       dates: IsoDate[],
     ) => void,
+    private readonly priorityCategories?: () => ReadonlySet<string>,
+    private readonly findEarlyPapers?: FindEarlyPapers,
   ) {}
 
   get selection(): DaySelection {
@@ -107,8 +126,17 @@ export class ListingLoader {
     return this.loaded;
   }
 
+  /** The displayed papers include any early discoveries above the real days. */
+  get displayDays(): readonly DayListing[] {
+    return this.early ? [this.early, ...this.loaded] : this.loaded;
+  }
+
   get running(): boolean {
     return this.run !== null;
+  }
+
+  get checkingEarly(): boolean {
+    return this.earlyQueries.size > 0;
   }
 
   /** What the last load (or continuation) reported, once it has ended */
@@ -168,13 +196,26 @@ export class ListingLoader {
     options: { refresh?: boolean } = {},
   ): Promise<void> {
     const run = this.begin();
+    const expected =
+      this.findEarlyPapers && selection.kind === "newest"
+        ? latestScheduledListingDate(this.clock.now())
+        : undefined;
+    if (
+      !expected ||
+      expected !== this.earlyFor ||
+      subscription.id !== this.subscription?.id ||
+      subscription.categories.join() !== this.subscription.categories.join()
+    ) {
+      this.earlyBySpec.clear();
+      this.early = undefined;
+    }
+    this.earlyFor = expected;
     this.subscription = subscription;
     this.chosen = selection;
     this.loaded = [];
     this.partial = null;
     this.report = undefined;
     this.withoutAnnouncement.clear();
-    this.newestDay = undefined;
     this.pending =
       selection.kind === "days"
         ? [...selection.dates]
@@ -182,7 +223,11 @@ export class ListingLoader {
           ? thisWeekDays(this.clock.now())
           : undefined;
     this.onChange();
-    const result = await this.fetch(run, options.refresh);
+    const onPreviousNewPage: ListingLoadOptions["onPreviousNewPage"] = expected
+      ? (previous) =>
+          void this.discoverEarly(run, previous, expected, options.refresh)
+      : undefined;
+    const result = await this.fetch(run, options.refresh, onPreviousNewPage);
     this.settle(run, result);
     this.finish(run, result);
   }
@@ -205,6 +250,7 @@ export class ListingLoader {
     try {
       await this.service.reloadDay(this.subscription.categories, date, {
         latest: day.latest,
+        priorityCategories: this.priorityCategories,
         signal: run.controller?.signal,
         onDay: (reloaded) => this.receive(run, reloaded),
       });
@@ -232,6 +278,7 @@ export class ListingLoader {
       result = await this.service.loadDays(subscription.categories, left, {
         signal: run.controller?.signal,
         newestDay,
+        priorityCategories: this.priorityCategories,
         onDay: (day) => this.receive(run, day),
         onPartialDay: (day) => this.receive(run, day, true),
       });
@@ -245,10 +292,14 @@ export class ListingLoader {
   /** Stop the run going on; the days loaded so far stay */
   cancel(): void {
     this.run?.controller?.abort();
+    if (!this.checkingEarly) return;
+    this.stopEarlyQueries();
+    this.onChange();
   }
 
   dispose(): void {
-    this.cancel();
+    this.run?.controller?.abort();
+    this.stopEarlyQueries();
     this.generation++;
     this.run = null;
   }
@@ -257,13 +308,17 @@ export class ListingLoader {
   private async fetch(
     run: Run,
     refresh: boolean | undefined,
+    onPreviousNewPage?: ListingLoadOptions["onPreviousNewPage"],
   ): Promise<ListingLoadResult> {
     const categories = this.subscription!.categories;
     const options = {
       signal: run.controller?.signal,
       refresh,
+      newestDay: this.newestDay,
+      priorityCategories: this.priorityCategories,
       onDay: (day: DayListing) => this.receive(run, day),
       onPartialDay: (day: DayListing) => this.receive(run, day, true),
+      onPreviousNewPage,
     };
     try {
       if (this.chosen.kind === "newest") {
@@ -296,12 +351,63 @@ export class ListingLoader {
 
   private begin(): Run {
     this.run?.controller?.abort();
+    this.stopEarlyQueries();
     const run: Run = {
       generation: ++this.generation,
       controller: createAbortController(),
     };
     this.run = run;
     return run;
+  }
+
+  /** Discover early papers independently of the official listing load. */
+  private async discoverEarly(
+    run: Run,
+    previous: SpecDayListing,
+    expected: IsoDate,
+    refresh?: boolean,
+  ): Promise<void> {
+    const find = this.findEarlyPapers;
+    const spec = previous.spec;
+    if (
+      !find ||
+      run.generation !== this.generation ||
+      run.controller?.signal.aborted ||
+      this.earlyQueries.has(spec)
+    )
+      return;
+    const query: EarlyQuery = { controller: createAbortController() };
+    this.earlyQueries.set(spec, query);
+    try {
+      this.onChange();
+      if (this.earlyQueries.get(spec) !== query) return;
+      const entries = await find(previous, expected, {
+        signal: query.controller?.signal,
+        refresh,
+      });
+      if (this.earlyQueries.get(spec) !== query) return;
+      this.earlyBySpec.set(spec, entries);
+      this.reconcileEarly();
+    } catch (error) {
+      if (this.earlyQueries.get(spec) === query) {
+        Zotero.debug(`[${config.addonName}] arXiv early papers: ${error}`);
+      }
+    } finally {
+      if (this.earlyQueries.get(spec) === query) {
+        this.earlyQueries.delete(spec);
+        this.onChange();
+      }
+    }
+  }
+
+  private stopEarlyQuery(spec: string): void {
+    const query = this.earlyQueries.get(spec);
+    this.earlyQueries.delete(spec);
+    query?.controller?.abort();
+  }
+
+  private stopEarlyQueries(): void {
+    for (const spec of this.earlyQueries.keys()) this.stopEarlyQuery(spec);
   }
 
   /**
@@ -322,8 +428,59 @@ export class ListingLoader {
       day,
     );
     this.partial = partial ? index : null;
+    if (this.earlyFor && day.date > this.earlyFor) {
+      this.earlyBySpec.clear();
+      this.stopEarlyQueries();
+    } else if (day.date === this.earlyFor) {
+      for (const { spec, state } of day.specs) {
+        if (state.state !== "complete") continue;
+        this.earlyBySpec.delete(spec);
+        this.stopEarlyQuery(spec);
+      }
+    }
+    this.reconcileEarly();
     if (!partial && day.status === "complete") this.markRead([day.date]);
     this.onChange();
+  }
+
+  private reconcileEarly(): void {
+    const date = this.earlyFor;
+    if (!date || !this.earlyBySpec.size) {
+      this.early = undefined;
+      return;
+    }
+    const official = new Set(
+      this.loaded.flatMap((day) => day.entries.map(({ id }) => id)),
+    );
+
+    const entries = new Map<string, ArxivListingEntry>();
+    for (const spec of this.subscription!.categories) {
+      for (const entry of this.earlyBySpec.get(spec) ?? []) {
+        if (official.has(entry.id)) continue;
+        const previous = entries.get(entry.id);
+        if (previous) {
+          previous.matchedCategories.push(...entry.matchedCategories);
+          previous.streams.push(...entry.streams);
+          if (entry.section === "new") previous.section = "new";
+        } else {
+          entries.set(entry.id, {
+            ...entry,
+            matchedCategories: [...entry.matchedCategories],
+            streams: [...entry.streams],
+          });
+        }
+      }
+    }
+    this.early = entries.size
+      ? {
+          date,
+          early: true,
+          status: "incomplete",
+          entries: [...entries.values()],
+          specs: [],
+          latest: false,
+        }
+      : undefined;
   }
 
   private finish(run: Run, result: ListingLoadResult | undefined): void {
