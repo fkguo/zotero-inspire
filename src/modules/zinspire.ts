@@ -1,3 +1,32 @@
+import { beginReferenceImport } from "./inspire/library/importGuard";
+import { entryTexkey } from "./inspire/panel/entryTexkey";
+import {
+  getFavoritePapers,
+  getFavoritePresentations,
+  isPaperFavorite,
+  saveFavoritePapers,
+  saveFavoritePresentations,
+  togglePaperFavorite,
+} from "./inspire/panel/paperFavorites";
+import { AbstractHoverTooltip } from "./inspire/panel/AbstractHoverTooltip";
+import {
+  getFavoriteAuthors,
+  isSameAuthor,
+  saveFavoriteAuthors,
+  toggleAuthorFavorite as toggleFavoriteAuthor,
+} from "./inspire/panel/authorFavorites";
+import {
+  calculateHIndex,
+  computeCitationStats,
+  computeYearStats,
+  isCitationChartEntry,
+  distributionBarCount,
+  getEntryCitationValue,
+  matchesChartFilter,
+  renderDistributionBars,
+  summarizeCitations,
+} from "./inspire/panel/entryDistribution";
+import { getEntryFilterGroups, matchesEntryFilter } from "./inspire/textUtils";
 import { config } from "../../package.json";
 import {
   InlineHintHelper,
@@ -10,7 +39,8 @@ import { popupReporter } from "./inspire/panel/reporter";
 import { literatureSearchHistory } from "./inspire/searchHistory";
 import { FilterHistoryInput } from "./inspire/panel/FilterHistoryInput";
 import { QuickFiltersControl } from "./inspire/panel/QuickFiltersControl";
-import { setQuickFilter } from "./inspire/filters";
+import { savedQuickFilters, saveQuickFilters, setQuickFilter } from "./inspire/filters";
+import { enrichPublicationStatus } from "./inspire/publicationStatus";
 import { cleanMathTitle, renderSupSubText } from "../utils/mathTitle";
 import { getJournalAbbreviations } from "../utils/journalAbbreviations";
 import { getLocaleID, getString } from "../utils/locale";
@@ -28,7 +58,6 @@ import {
   applyAuthorLinkStyle,
   applyMetaLinkStyle,
   applyTabButtonStyle,
-  applyAbstractTooltipStyle,
   applyBibTeXButtonStyle,
   applyAuthorProfileCardStyle,
   applyAuthorPreviewCardStyle,
@@ -41,8 +70,6 @@ import {
   // FTR-CONSISTENT-UI: Unified button styling
   applyPillButtonStyle,
   applyPreviewCardAbstractStyle,
-  // Unified floating element positioning
-  positionFloatingElement,
   // PDF button rendering (shared with EntryListRenderer)
   renderPdfButtonIcon,
   PdfButtonState,
@@ -81,8 +108,6 @@ import {
   // New constants for magic number replacement
   FILTER_DEBOUNCE_MS,
   CHART_THROTTLE_MS,
-  TOOLTIP_SHOW_DELAY_MS,
-  TOOLTIP_HIDE_DELAY_MS,
   SCROLL_HIGHLIGHT_DELAY_MS,
   PROGRESS_CLOSE_DELAY_MS,
   PROGRESS_CLOSE_DELAY_WARN_MS,
@@ -94,18 +119,14 @@ import {
   SEARCH_CACHE_SIZE,
   RELATED_CACHE_SIZE,
   ROW_POOL_MAX_SIZE,
-  CHART_MAX_BAR_WIDTH,
   RENDER_PAGE_SIZE_FILTERED,
   METADATA_BATCH_SIZE,
   SMALL_AUTHOR_GROUP_THRESHOLD,
   AUTHOR_NAME_MAX_LENGTH,
   CLIPBOARD_WARN_SIZE_BYTES,
-  CITATION_RANGES,
   // Quick Filter constants
   QUICK_FILTER_TYPES,
-  QUICK_FILTER_PREF_KEY,
   QUICK_FILTER_CONFIGS,
-  isQuickFilterType,
   type QuickFilterType,
   // Quick Filter predicates
   applyQuickFilters as entryPassesQuickFilters,
@@ -137,9 +158,6 @@ import {
   normalizeSearchText,
   buildVariantSet,
   buildSearchIndexText,
-  buildFilterTokenVariants,
-  parseFilterTokens,
-  ensureSearchText,
   // Classes and utilities
   LRUCache,
   ZInsUtils,
@@ -190,9 +208,7 @@ import {
   getInspireMeta,
   fetchRecidFromInspire,
   fetchInspireMetaByRecid,
-  fetchInspireAbstract,
   fetchBibTeX,
-  fetchInspireTexkey,
   fetchAuthorProfile,
   buildMetaFromMetadata,
   getCrossrefCount,
@@ -239,7 +255,6 @@ import {
   type SmartUpdateDiff,
   type FieldChange,
   type InspireLiteratureSearchResponse,
-  renderMathContent,
   // EntryListRenderer (Phase 0.1 refactor)
   EntryListRenderer,
   type EntryRenderContext,
@@ -262,9 +277,8 @@ import { onLibraryIndexChange } from "./inspire/library/arxivIndex";
 import { loadedItem, refreshLocalState } from "./inspire/library/localStatus";
 import {
   findFullText,
-  firstPdfAttachmentID,
   openAttachment,
-  openLocalPdf,
+  paperPdfAttachmentID,
   showFullTextSearch,
 } from "./inspire/library/localPdf";
 import {
@@ -1689,14 +1703,7 @@ export class InspireReferencePanelController {
   private backButton!: HTMLButtonElement;
   private forwardButton!: HTMLButtonElement;
   private entryViewBackButton!: HTMLButtonElement;
-  // Abstract tooltip state
-  private abstractTooltip?: HTMLDivElement;
-  private abstractHoverTimeout?: ReturnType<typeof setTimeout>;
-  private abstractHideTimeout?: ReturnType<typeof setTimeout>;
-  private abstractAbort?: AbortController;
-  private tooltipRAF?: number; // For requestAnimationFrame throttling
-  private readonly tooltipShowDelay = TOOLTIP_SHOW_DELAY_MS;
-  private readonly tooltipHideDelay = TOOLTIP_HIDE_DELAY_MS;
+  private readonly titleTooltip: AbstractHoverTooltip;
   // Author profile card state (Author Papers)
   private authorProfile?: InspireAuthorProfile | null;
   private authorStats?: AuthorStats;
@@ -1708,8 +1715,6 @@ export class InspireReferencePanelController {
   // FTR-HOVER-PREVIEW: Preview timing (used by HoverPreviewController)
   private readonly previewShowDelay = 250; // ms before showing card
   private readonly previewHideDelay = 100; // ms before hiding card
-  // Flag to prevent tooltip from hiding while context menu is open
-  private abstractContextMenuOpen = false;
   // FTR-HOVER-PREVIEW-MULTI: Limit max entries to prevent memory issues
   private static readonly MAX_PREVIEW_ENTRIES = 20;
   // Frontend pagination state (for cited-by and author papers)
@@ -1787,7 +1792,11 @@ export class InspireReferencePanelController {
   private authorFilterEnabled = false; // Filter for papers with <= 10 authors
   private authorFilterButton?: HTMLButtonElement;
   private excludeSelfCitations = false; // Use citation counts excluding self citations in chart
-  private publishedOnlyFilterEnabled = false; // Filter for papers with journal information only
+  private publishedOnlyFilterEnabled = false; // INSPIRE's Published cohort
+  private publicationStatusRequest?: {
+    entries: InspireReferenceEntry[];
+    controller?: AbortController;
+  };
   private publishedOnlyButton?: HTMLButtonElement;
 
   // Focused selection state (FTR-FOCUSED-SELECTION, FTR-KEYBOARD-NAV-FULL)
@@ -1807,8 +1816,6 @@ export class InspireReferencePanelController {
   // Timer for handling click/double-click conflict on marker
   private markerClickTimer?: ReturnType<typeof setTimeout>;
   // PERF-FIX-7: Throttle mousemove updates (~60fps)
-  private lastMouseMoveTime = 0;
-  private readonly mouseMoveThrottleMs = 16; // ~60fps
 
   // Batch import state (FTR-BATCH-IMPORT)
   // Selection, duplicate detection and the import itself live in batchImport.
@@ -2380,6 +2387,10 @@ export class InspireReferencePanelController {
     const mainWindow = Zotero.getMainWindow();
     const previewContainer =
       mainWindow?.document.getElementById("browser") || this.body;
+    this.titleTooltip = new AbstractHoverTooltip({
+      container: previewContainer,
+      notify: (message) => this.showToast(message),
+    });
     this.hoverPreview = new HoverPreviewController({
       document: this.listEl.ownerDocument,
       container: previewContainer as HTMLElement,
@@ -5114,10 +5125,10 @@ export class InspireReferencePanelController {
 
     // If item exists locally with PDF, open PDF (same as double-clicking green marker)
     if (entry.localItemID) {
-      const pdfID = this.getFirstPdfAttachmentID(entry.localItemID);
+      const pdfID = paperPdfAttachmentID(entry);
       if (pdfID) {
         this.rememberCurrentItemForNavigation();
-        const opened = await this.openPdfForLocalItem(entry.localItemID);
+        const opened = await openAttachment(pdfID);
         if (opened) {
           Zotero.debug(
             `[${config.addonName}] [KEYBOARD-NAV] Opened PDF via Enter key`,
@@ -5534,57 +5545,12 @@ export class InspireReferencePanelController {
 
   private loadQuickFiltersFromPrefs(): void {
     this.quickFilters.clear();
-    const prefValue = getPref(QUICK_FILTER_PREF_KEY);
-    const parsedValues = this.parseQuickFilterPref(prefValue);
-    for (const value of parsedValues) {
-      this.quickFilters.add(value);
-    }
-    this.enforceQuickFilterConstraints();
+    savedQuickFilters().forEach((type) => this.quickFilters.add(type));
     this.updatePublishedOnlyStateFromQuickFilters();
   }
 
-  private parseQuickFilterPref(prefValue: unknown): QuickFilterType[] {
-    if (Array.isArray(prefValue)) {
-      return prefValue.filter(isQuickFilterType);
-    }
-    if (typeof prefValue === "string" && prefValue.trim()) {
-      try {
-        const parsed = JSON.parse(prefValue);
-        if (Array.isArray(parsed)) {
-          return parsed.filter(isQuickFilterType);
-        }
-      } catch (error) {
-        // Failed to parse, return empty array
-      }
-    }
-    return [];
-  }
-
-  /**
-   * Filters that exclude each other, both read from the preferences: the
-   * first of each pair stays
-   */
-  private enforceQuickFilterConstraints(): void {
-    for (const [kept, dropped] of [
-      ["publishedOnly", "preprintOnly"],
-      ["recent1Year", "recent5Years"],
-      ["localItems", "onlineItems"],
-    ] as const) {
-      if (this.quickFilters.has(kept) && this.quickFilters.has(dropped)) {
-        this.quickFilters.delete(dropped);
-      }
-    }
-  }
-
   private persistQuickFiltersToPrefs(): void {
-    try {
-      setPref(
-        QUICK_FILTER_PREF_KEY,
-        JSON.stringify(Array.from(this.quickFilters)),
-      );
-    } catch (error) {
-      // Failed to persist, ignore
-    }
+    saveQuickFilters(this.quickFilters);
   }
 
   private updatePublishedOnlyStateFromQuickFilters(): void {
@@ -6056,7 +6022,7 @@ export class InspireReferencePanelController {
         // From the title's text onto one of its sub/superscripts or back:
         // the pointer has not left the title
         if (titleLink.contains(event.relatedTarget as Node | null)) return;
-        this.scheduleAbstractTooltip(entry, titleLink);
+        this.titleTooltip.schedule(entry, titleLink);
         return;
       }
 
@@ -6102,7 +6068,7 @@ export class InspireReferencePanelController {
       if (titleLink) {
         // Still within the title (see the mouseover handler)
         if (titleLink.contains(event.relatedTarget as Node | null)) return;
-        this.handleTitleMouseLeave(event);
+        this.titleTooltip.leave(event.relatedTarget as Node | null);
         return;
       }
 
@@ -6137,18 +6103,12 @@ export class InspireReferencePanelController {
 
     // Mousemove handler for tooltip position (PERF-FIX-7: throttled ~60fps)
     this.boundHandleListMouseMove = (event: MouseEvent) => {
-      const now = Date.now();
-      if (now - this.lastMouseMoveTime < this.mouseMoveThrottleMs) {
-        return; // Skip if within throttle window
-      }
-      this.lastMouseMoveTime = now;
-
       const target = event.target as HTMLElement;
       const titleLink = target.closest(
         ".zinspire-ref-entry__title-link",
       ) as HTMLElement | null;
       if (titleLink) {
-        this.updateTooltipPosition(titleLink);
+        this.titleTooltip.reposition(titleLink);
       }
     };
 
@@ -7114,192 +7074,8 @@ export class InspireReferencePanelController {
     }
   }
 
-  private computeYearStats(
-    entries: InspireReferenceEntry[],
-    maxBars: number = 10,
-  ): ChartBin[] {
-    const yearCounts = new Map<number, number>();
-    const MAX_BARS = maxBars;
-    const MIN_COUNT_PER_BIN = 3; // Minimum papers to warrant a separate bin
-
-    // Count entries per year
-    for (const entry of entries) {
-      const year = parseInt(entry.year || "0", 10);
-      if (year > 0) {
-        yearCounts.set(year, (yearCounts.get(year) || 0) + 1);
-      }
-    }
-
-    if (yearCounts.size === 0) return [];
-
-    // Sort years chronologically
-    const sorted = Array.from(yearCounts.entries()).sort((a, b) => a[0] - b[0]);
-    const totalCount = sorted.reduce((sum, [, count]) => sum + count, 0);
-
-    // Helper to format year label (use last 2 digits with apostrophe)
-    const formatYearLabel = (startYear: number, endYear?: number): string => {
-      const startStr = "'" + String(startYear).slice(-2);
-      if (endYear === undefined || endYear === startYear) {
-        return startStr;
-      }
-      const endStr = "'" + String(endYear).slice(-2);
-      return `${startStr}-${endStr}`;
-    };
-
-    // Helper to create a bin from years array
-    const createBin = (years: number[]): ChartBin => {
-      const count = years.reduce((sum, y) => sum + (yearCounts.get(y) || 0), 0);
-      return {
-        label: formatYearLabel(years[0], years[years.length - 1]),
-        count,
-        years,
-        key:
-          years.length === 1
-            ? String(years[0])
-            : `${years[0]}-${years[years.length - 1]}`,
-      };
-    };
-
-    // If few unique years, just create one bin per year
-    if (sorted.length <= MAX_BARS) {
-      return sorted.map(([year, count]) => ({
-        label: formatYearLabel(year),
-        count,
-        years: [year],
-        key: String(year),
-      }));
-    }
-
-    // Strategy: Merge sparse early years, keep recent years separate
-    // Phase 1: Start from the oldest years, greedily merge until we have enough papers
-    const targetCountPerBin = Math.max(
-      MIN_COUNT_PER_BIN,
-      Math.ceil(totalCount / MAX_BARS),
-    );
-    let bins: ChartBin[] = [];
-    let currentYears: number[] = [];
-    let currentCount = 0;
-
-    for (let i = 0; i < sorted.length; i++) {
-      const [year, count] = sorted[i];
-      currentYears.push(year);
-      currentCount += count;
-
-      const remainingYears = sorted.length - i - 1;
-      const remainingBins = MAX_BARS - bins.length - 1;
-
-      // Create a bin if:
-      // 1. We have enough papers, OR
-      // 2. We need to leave room for remaining years (one year per bin for recent years)
-      const shouldCreateBin =
-        currentCount >= targetCountPerBin ||
-        (remainingYears <= remainingBins && currentCount > 0) ||
-        i === sorted.length - 1;
-
-      if (shouldCreateBin && currentYears.length > 0) {
-        bins.push(createBin(currentYears));
-        currentYears = [];
-        currentCount = 0;
-      }
-    }
-
-    // Phase 2: If too many bins, merge small adjacent bins from the beginning
-    while (bins.length > MAX_BARS && bins.length >= 2) {
-      // Find the pair with smallest combined count to merge
-      let minSum = Infinity;
-      let mergeIdx = 0;
-      for (let i = 0; i < bins.length - 1; i++) {
-        const sum = bins[i].count + bins[i + 1].count;
-        if (sum < minSum) {
-          minSum = sum;
-          mergeIdx = i;
-        }
-      }
-      const allYears = [
-        ...(bins[mergeIdx].years || []),
-        ...(bins[mergeIdx + 1].years || []),
-      ].sort((a, b) => a - b);
-      bins = [
-        ...bins.slice(0, mergeIdx),
-        createBin(allYears),
-        ...bins.slice(mergeIdx + 2),
-      ];
-    }
-
-    // Phase 3: Merge tiny leading bins (very few papers in early years)
-    while (
-      bins.length > 3 &&
-      bins[0].count < MIN_COUNT_PER_BIN &&
-      bins[0].count + bins[1].count < targetCountPerBin * 1.5
-    ) {
-      const allYears = [
-        ...(bins[0].years || []),
-        ...(bins[1].years || []),
-      ].sort((a, b) => a - b);
-      bins = [createBin(allYears), ...bins.slice(2)];
-    }
-
-    return bins;
-  }
-
-  private computeCitationStats(entries: InspireReferenceEntry[]): ChartBin[] {
-    const ranges: Array<{
-      label: string;
-      min: number;
-      max: number;
-      key: string;
-    }> = [
-      { label: "0", min: 0, max: 0, key: "0" },
-      { label: "1-9", min: 1, max: 9, key: "1-9" },
-      { label: "10-49", min: 10, max: 49, key: "10-49" },
-      { label: "50-99", min: 50, max: 99, key: "50-99" },
-      { label: "100-249", min: 100, max: 249, key: "100-249" },
-      { label: "250-499", min: 250, max: 499, key: "250-499" },
-      { label: "500+", min: 500, max: Infinity, key: "500+" },
-    ];
-
-    const counts = new Map<string, number>();
-    ranges.forEach((r) => counts.set(r.key, 0));
-
-    for (const entry of entries) {
-      const citationCount = this.getCitationValue(entry);
-      for (const range of ranges) {
-        if (citationCount >= range.min && citationCount <= range.max) {
-          counts.set(range.key, (counts.get(range.key) || 0) + 1);
-          break;
-        }
-      }
-    }
-
-    return ranges.map((r) => ({
-      label: r.label,
-      count: counts.get(r.key) || 0,
-      range: [r.min, r.max === Infinity ? Number.MAX_SAFE_INTEGER : r.max] as [
-        number,
-        number,
-      ],
-      key: r.key,
-    }));
-  }
-
-  /**
-   * Get the citation value that should be used for chart calculations.
-   * When excludeSelfCitations is enabled and data is available, prefer the
-   * citationCountWithoutSelf field. Otherwise fall back to the standard citationCount.
-   */
   private getCitationValue(entry: InspireReferenceEntry): number {
-    if (this.excludeSelfCitations) {
-      if (typeof entry.citationCountWithoutSelf === "number") {
-        return entry.citationCountWithoutSelf;
-      }
-    }
-    if (typeof entry.citationCount === "number") {
-      return entry.citationCount;
-    }
-    if (typeof entry.citationCountWithoutSelf === "number") {
-      return entry.citationCountWithoutSelf;
-    }
-    return 0;
+    return getEntryCitationValue(entry, this.excludeSelfCitations);
   }
 
   private renderChartLoading() {
@@ -7395,7 +7171,7 @@ export class InspireReferencePanelController {
     const entries = this.getFilteredEntries(this.allEntries, {
       skipChartFilter: true,
     });
-    if (!entries.length) {
+    if (!entries.length && !this.chartSelectedBins.size) {
       this.clearChartStatsDisplay();
       const noDataMsg = this.chartSvgWrapper.ownerDocument.createElement("div");
       noDataMsg.className = "zinspire-chart-no-data";
@@ -7405,37 +7181,17 @@ export class InspireReferencePanelController {
       return;
     }
 
-    // Dynamic bar count based on container width
-    const MAX_BAR_WIDTH = CHART_MAX_BAR_WIDTH;
-    const MIN_BAR_WIDTH = 20;
-    const DEFAULT_MAX_BARS = 10;
-    const BAR_GAP = 3;
-    const PADDING = 16; // left + right padding
-
-    // Get actual container width
-    // FIX-PANEL-WIDTH-OVERFLOW: Cap width to body width to prevent overflow
     const wrapperWidth = this.chartSvgWrapper.clientWidth || 0;
     const bodyWidth = this.body.clientWidth || 400;
-    const containerWidth =
-      wrapperWidth > 0 ? Math.min(wrapperWidth, bodyWidth) : bodyWidth;
-
-    // Calculate how many bars can fit at max width
-    // Formula: containerWidth = n * maxBarWidth + (n-1) * gap + padding
-    // Solving for n: n = (containerWidth - padding + gap) / (maxBarWidth + gap)
-    const maxPossibleBars = Math.floor(
-      (containerWidth - PADDING + BAR_GAP) / (MAX_BAR_WIDTH + BAR_GAP),
-    );
-    const dynamicMaxBars = Math.max(
-      DEFAULT_MAX_BARS,
-      Math.min(maxPossibleBars, 20),
-    ); // Cap at 20
+    const containerWidth = wrapperWidth > 0 ? Math.min(wrapperWidth, bodyWidth) : bodyWidth;
+    const dynamicMaxBars = distributionBarCount(containerWidth);
 
     // Compute stats based on current view mode
     let binMode = this.chartViewMode;
     let stats =
       binMode === "year"
-        ? this.computeYearStats(entries, dynamicMaxBars)
-        : this.computeCitationStats(entries);
+        ? computeYearStats(entries, dynamicMaxBars, this.chartSelectionMode === "year" ? this.chartSelectedBins : undefined)
+        : computeCitationStats(entries, (entry) => this.getCitationValue(entry));
 
     // Fallback: If year mode returns no stats but we have entries, try citation mode
     // This handles cases where references lack year information
@@ -7444,7 +7200,7 @@ export class InspireReferencePanelController {
         `[${config.addonName}] Chart: No year data for ${entries.length} entries, falling back to citation view`,
       );
       binMode = "citation";
-      stats = this.computeCitationStats(entries);
+      stats = computeCitationStats(entries, (entry) => this.getCitationValue(entry));
       // Note: Don't change chartViewMode - this is just a display fallback
       // User can still switch views, and next render will try year mode first
     }
@@ -7459,155 +7215,11 @@ export class InspireReferencePanelController {
     }
 
     // Update stats display in header
-    this.updateChartStatsDisplay(entries, binMode);
+    this.updateChartStatsDisplay(binMode === "citation" ? entries.filter(isCitationChartEntry) : entries, binMode);
 
-    // Create SVG - use actual pixel dimensions, no viewBox scaling
-    const SVG_NS = "http://www.w3.org/2000/svg";
-    const doc = this.chartSvgWrapper.ownerDocument;
-
-    const svg = doc.createElementNS(SVG_NS, "svg") as SVGSVGElement;
-
-    // Chart dimensions in actual pixels
-    const chartHeight = 80; // Fixed chart area height
-    const barGap = 4;
-
-    // Calculate bar width first to determine if labels need rotation
-    const MAX_BAR_WIDTH_RENDER = CHART_MAX_BAR_WIDTH;
-    const MIN_BAR_WIDTH_RENDER = 15;
-    const basePadding = { top: 4, right: 8, left: 8 };
-    const availableWidth =
-      containerWidth - basePadding.left - basePadding.right;
-    const totalGaps = (stats.length - 1) * barGap;
-    const calculatedBarWidth = (availableWidth - totalGaps) / stats.length;
-    const barWidth = Math.max(
-      MIN_BAR_WIDTH_RENDER,
-      Math.min(calculatedBarWidth, MAX_BAR_WIDTH_RENDER),
-    );
-
-    // Determine if labels should be rotated (when bars are narrow or many)
-    const rotateLabels = barWidth < 38 || stats.length > 8;
-    // Increase bottom padding when labels are rotated to accommodate angled text
-    const padding = { ...basePadding, bottom: rotateLabels ? 42 : 24 };
-    const svgHeight = chartHeight + padding.top + padding.bottom;
-
-    // Use actual container width
-    // FIX-PANEL-WIDTH-OVERFLOW: Add style constraints to prevent SVG from expanding
-    svg.setAttribute("width", "100%");
-    svg.setAttribute("height", String(svgHeight));
-    svg.style.cssText = `
-      max-width: 100%;
-      width: 100%;
-      display: block;
-      overflow: hidden;
-    `;
-    // No viewBox - draw in actual pixels, SVG will naturally fill width
-
-    const maxCount = Math.max(...stats.map((s) => s.count), 1);
-
-    const actualTotalWidth = stats.length * barWidth + totalGaps;
-    const startX = padding.left + (availableWidth - actualTotalWidth) / 2;
-
-    // Create bars
-    const fragment = doc.createDocumentFragment();
-
-    // Colors for bars - dark mode aware
-    const dark = isDarkMode();
-    const selectedColor = dark ? "#60a5fa" : "#3b82f6"; // blue-400/500 for selected
-    const unselectedColor = dark ? "#3b82f6" : "#93c5fd"; // blue-500/300 for unselected
-    const labelColor = dark ? "#a0a0a5" : "#4a4a4f"; // axis label color
-    const countSelectedColor = "#ffffff"; // white on selected bar
-    const countUnselectedColor = dark ? "#c7d2fe" : "#1e3a5f"; // count label on unselected
-
-    // Label positioning for rotated labels
-    const labelBaseline = padding.top + chartHeight + (rotateLabels ? 14 : 16);
-    const rotationAngle = -35; // Negative for counter-clockwise rotation
-
-    stats.forEach((bin, index) => {
-      const barHeight = Math.max((bin.count / maxCount) * chartHeight, 2); // Minimum height of 2
-      const x = startX + index * (barWidth + barGap);
-      const y = padding.top + chartHeight - barHeight;
-
-      // Bar group
-      const g = doc.createElementNS(SVG_NS, "g") as SVGGElement;
-      g.setAttribute("class", "zinspire-chart-bar-group");
-      g.dataset.key = bin.key;
-
-      // Bar rectangle
-      const isSelected = this.chartSelectedBins.has(bin.key);
-      const rect = doc.createElementNS(SVG_NS, "rect") as SVGRectElement;
-      rect.setAttribute("x", String(x));
-      rect.setAttribute("y", String(y));
-      rect.setAttribute("width", String(barWidth));
-      rect.setAttribute("height", String(barHeight));
-      rect.setAttribute("rx", "2");
-      rect.setAttribute(
-        "class",
-        `zinspire-chart-bar${isSelected ? " selected" : ""}`,
-      );
-      rect.setAttribute("fill", isSelected ? selectedColor : unselectedColor);
-
-      // Tooltip
-      const title = doc.createElementNS(SVG_NS, "title") as SVGTitleElement;
-      title.textContent = `${bin.label}: ${bin.count} ${bin.count === 1 ? "paper" : "papers"}`;
-      rect.appendChild(title);
-
-      // X-axis label
-      const text = doc.createElementNS(SVG_NS, "text") as SVGTextElement;
-      const labelX = x + barWidth / 2;
-      text.setAttribute("y", String(labelBaseline));
-      if (rotateLabels) {
-        // Use "end" anchor so all labels align at their top (text end) regardless of length
-        // Shift x position right so the rotated text end sits under the bar center
-        const adjustedX = labelX + 11;
-        text.setAttribute("x", String(adjustedX));
-        text.setAttribute("text-anchor", "end");
-        text.setAttribute(
-          "transform",
-          `rotate(${rotationAngle} ${adjustedX} ${labelBaseline})`,
-        );
-      } else {
-        text.setAttribute("x", String(labelX));
-        text.setAttribute("text-anchor", "middle");
-      }
-      text.setAttribute("font-size", "11");
-      text.setAttribute("fill", labelColor);
-      text.textContent = bin.label;
-
-      // Count label on top of bar (only if bar is tall enough)
-      if (barHeight > 18 && bin.count > 0) {
-        const countText = doc.createElementNS(SVG_NS, "text") as SVGTextElement;
-        countText.setAttribute("x", String(x + barWidth / 2));
-        countText.setAttribute("y", String(y + 14));
-        countText.setAttribute("text-anchor", "middle");
-        countText.setAttribute("font-size", "10");
-        countText.setAttribute(
-          "fill",
-          isSelected ? countSelectedColor : countUnselectedColor,
-        );
-        countText.textContent = String(bin.count);
-        g.appendChild(countText);
-      }
-
-      g.appendChild(rect);
-      g.appendChild(text);
-      fragment.appendChild(g);
+    renderDistributionBars(this.chartSvgWrapper, containerWidth, stats, this.chartSelectionMode === binMode ? this.chartSelectedBins : new Set(), (key, event) => {
+      this.handleChartBarClick(key, event, binMode, stats);
     });
-
-    svg.appendChild(fragment);
-
-    // Event delegation for bar clicks
-    svg.addEventListener("click", (event) => {
-      const target = event.target as Element;
-      const group = target.closest(".zinspire-chart-bar-group");
-      if (group) {
-        const key = (group as HTMLElement).dataset.key;
-        if (key) {
-          this.handleChartBarClick(key, event, binMode, stats);
-        }
-      }
-    });
-
-    this.chartSvgWrapper.appendChild(svg);
 
     // Update clear button visibility
     this.updateChartClearButton();
@@ -7615,7 +7227,7 @@ export class InspireReferencePanelController {
 
   private handleChartBarClick(
     key: string,
-    event: MouseEvent,
+    event: import("../utils/clickSelection").ClickModifiers,
     binMode: "year" | "citation",
     stats: ChartBin[],
   ) {
@@ -7679,15 +7291,14 @@ export class InspireReferencePanelController {
       }
     } else {
       // Show total citations, h-index, and average citations in two lines
-      const citations = entries.map((entry) => this.getCitationValue(entry));
-      const totalCitations = citations.reduce((sum, c) => sum + c, 0);
-      const hIndex = this.calculateHIndex(citations);
-      const avgCitations =
-        entries.length > 0 ? totalCitations / entries.length : 0;
+      const { total, hIndex, average } = summarizeCitations(
+        entries,
+        (entry) => this.getCitationValue(entry),
+      );
 
-      topLine.textContent = `${totalCitations.toLocaleString()} ${this.excludeSelfCitations ? "cit. (no self)" : "citations"}`;
+      topLine.textContent = `${total.toLocaleString()} ${this.excludeSelfCitations ? "cit. (no self)" : "citations"}`;
       if (bottomLine) {
-        bottomLine.textContent = `h=${hIndex} · avg ${avgCitations.toFixed(1)}`;
+        bottomLine.textContent = `h=${hIndex} · avg ${average.toFixed(1)}`;
       }
     }
   }
@@ -7696,24 +7307,6 @@ export class InspireReferencePanelController {
    * Calculate h-index from citation counts.
    * h-index: the maximum h such that h papers have at least h citations each.
    */
-  private calculateHIndex(citations: number[]): number {
-    if (citations.length === 0) return 0;
-
-    // Sort in descending order
-    const sorted = [...citations].sort((a, b) => b - a);
-
-    // Find h: largest index where sorted[i] >= i + 1
-    let h = 0;
-    for (let i = 0; i < sorted.length; i++) {
-      if (sorted[i] >= i + 1) {
-        h = i + 1;
-      } else {
-        break;
-      }
-    }
-    return h;
-  }
-
   /**
    * Clear the stats display when no data is available.
    */
@@ -7727,61 +7320,7 @@ export class InspireReferencePanelController {
   }
 
   private matchesChartFilter(entry: InspireReferenceEntry): boolean {
-    if (!this.chartSelectedBins.size) return true;
-
-    if (this.chartSelectionMode === "year") {
-      const entryYear = parseInt(entry.year || "0", 10);
-      if (entryYear <= 0) return false;
-
-      return Array.from(this.chartSelectedBins).some((binKey) => {
-        // binKey can be "2020" or "2018-2020"
-        if (binKey.includes("-")) {
-          const [start, end] = binKey.split("-").map((y) => parseInt(y, 10));
-          return entryYear >= start && entryYear <= end;
-        } else {
-          return entryYear === parseInt(binKey, 10);
-        }
-      });
-    } else {
-      // Citation mode
-      const citationCount = this.getCitationValue(entry);
-
-      return Array.from(this.chartSelectedBins).some((binKey) => {
-        switch (binKey) {
-          case "0":
-            return citationCount === 0;
-          case "1-9":
-            return (
-              citationCount >= CITATION_RANGES.LOW_MIN &&
-              citationCount <= CITATION_RANGES.LOW_MAX
-            );
-          case "10-49":
-            return (
-              citationCount >= CITATION_RANGES.MID_LOW_MIN &&
-              citationCount <= CITATION_RANGES.MID_LOW_MAX
-            );
-          case "50-99":
-            return (
-              citationCount >= CITATION_RANGES.MID_MIN &&
-              citationCount <= CITATION_RANGES.MID_MAX
-            );
-          case "100-249":
-            return (
-              citationCount >= CITATION_RANGES.MID_HIGH_MIN &&
-              citationCount <= CITATION_RANGES.MID_HIGH_MAX
-            );
-          case "250-499":
-            return (
-              citationCount >= CITATION_RANGES.HIGH_MIN &&
-              citationCount <= CITATION_RANGES.HIGH_MAX
-            );
-          case "500+":
-            return citationCount >= CITATION_RANGES.VERY_HIGH_MIN;
-          default:
-            return false;
-        }
-      });
-    }
+    return matchesChartFilter(entry, this.chartSelectionMode, this.chartSelectedBins, (paper) => this.getCitationValue(paper));
   }
 
   /**
@@ -7794,16 +7333,6 @@ export class InspireReferencePanelController {
     // This is more reliable than authors.length which is limited for performance
     const authorCount = entry.totalAuthors ?? entry.authors?.length ?? 0;
     return authorCount > 0 && authorCount <= SMALL_AUTHOR_GROUP_THRESHOLD;
-  }
-
-  /**
-   * Check if entry has journal information (formally published).
-   * Returns true if the paper has journal_title or journal_title_abbrev.
-   * Papers with both journal info and arXiv are included (they are published).
-   */
-  private matchesPublishedOnlyFilter(entry: InspireReferenceEntry): boolean {
-    const info = entry.publicationInfo;
-    return !!(info?.journal_title || info?.journal_title_abbrev);
   }
 
   destroy() {
@@ -7883,6 +7412,7 @@ export class InspireReferencePanelController {
     }
     // FTR-HOVER-PREVIEW: Cleanup preview card
     // Phase 0.4 Refactor: Use HoverPreviewController.dispose()
+    this.titleTooltip?.dispose();
     this.hoverPreview?.dispose();
     this.hoverPreview = undefined;
     // FTR-AUTHOR-PROFILE: Cleanup author profile and hover preview
@@ -8116,9 +7646,9 @@ export class InspireReferencePanelController {
       if (!item.isPDFAttachment?.()) {
         continue;
       }
-      const hasPdf = this.getFirstPdfAttachmentID(parentItemID) !== null;
       for (const entry of this.allEntries) {
-        if (entry.localItemID !== parentItemID) continue;
+        if (!this.itemsOfPaper(entry).includes(parentItemID)) continue;
+        const hasPdf = paperPdfAttachmentID(entry) !== null;
         const row = this.rowCache.get(entry.id) as HTMLDivElement | undefined;
         if (row) {
           this.entryRenderer?.updatePdfState(
@@ -11439,7 +10969,7 @@ toolbarbutton.zinspire-refresh.section-custom-button.zinspire-section-button-loa
         pdfFind: getString("references-panel-pdf-find" as FluentMessageId),
       };
       if (entry.localItemID) {
-        const hasPdf = this.getFirstPdfAttachmentID(entry.localItemID) !== null;
+        const hasPdf = paperPdfAttachmentID(entry) !== null;
         renderPdfButtonIcon(
           doc,
           pdfButton,
@@ -11608,6 +11138,8 @@ toolbarbutton.zinspire-refresh.section-custom-button.zinspire-section-button-loa
   }
 
   private applyMetadataToEntry(entry: InspireReferenceEntry, meta: jsobject) {
+    if (typeof meta.refereed === "boolean") entry.refereed = meta.refereed;
+    if (typeof meta.citeable === "boolean") entry.citeable = meta.citeable;
     if (!entry.title && meta.title) {
       entry.title = meta.title as string;
     }
@@ -11748,6 +11280,8 @@ toolbarbutton.zinspire-refresh.section-custom-button.zinspire-section-button-loa
     const entry: InspireReferenceEntry = {
       id: `cited-${index}-${recid ?? Date.now()}`,
       recid,
+      refereed: metadata.refereed === true,
+      citeable: metadata.citeable === true,
       inspireUrl: recid ? `${INSPIRE_LITERATURE_URL}/${recid}` : undefined,
       fallbackUrl: buildFallbackUrlFromMetadata(metadata, arxiv),
       title: cleanMathTitle(rawTitle) || getString("references-panel-no-title"),
@@ -11787,11 +11321,7 @@ toolbarbutton.zinspire-refresh.section-custom-button.zinspire-section-button-loa
    * any variant are dropped.
    */
   private getFilterTextGroups(): string[][] {
-    return parseFilterTokens(this.filterText)
-      .map(({ text, quoted }) =>
-        buildFilterTokenVariants(text, { ignoreSpaceDot: quoted }),
-      )
-      .filter((variants) => variants.length);
+    return getEntryFilterGroups(this.filterText);
   }
 
   /**
@@ -11810,11 +11340,7 @@ toolbarbutton.zinspire-refresh.section-custom-button.zinspire-section-button-loa
     const filterGroups = this.getFilterTextGroups();
 
     const textFiltered = filterGroups.length
-      ? entries.filter((entry) =>
-          filterGroups.every((variants) =>
-            variants.some((token) => ensureSearchText(entry).includes(token)),
-          ),
-        )
+      ? entries.filter((entry) => matchesEntryFilter(entry, filterGroups))
       : entries;
 
     // Apply chart filter (AND logic with text filter)
@@ -11829,13 +11355,8 @@ toolbarbutton.zinspire-refresh.section-custom-button.zinspire-section-button-loa
       ? chartFiltered.filter((entry) => this.matchesAuthorFilter(entry))
       : chartFiltered;
 
-    // Apply published only filter (AND logic with previous filters)
-    const publishedFiltered = this.publishedOnlyFilterEnabled
-      ? authorFiltered.filter((entry) => this.matchesPublishedOnlyFilter(entry))
-      : authorFiltered;
-
     // Apply quick filters (high citations, recency, etc.)
-    return this.applyQuickFilters(publishedFiltered);
+    return this.applyQuickFilters(authorFiltered);
   }
 
   /**
@@ -11858,6 +11379,8 @@ toolbarbutton.zinspire-refresh.section-custom-button.zinspire-section-button-loa
   private renderReferenceList(
     options: { preserveScroll?: boolean; resetPagination?: boolean } = {},
   ) {
+    this.titleTooltip?.hide();
+    this.loadCachedPublicationStatus();
     const { preserveScroll = false, resetPagination = true } = options;
     this.updateChartClearButton();
 
@@ -14003,7 +13526,7 @@ toolbarbutton.zinspire-refresh.section-custom-button.zinspire-section-button-loa
       getCitationValue: (entry) => this.getCitationValue(entry),
       hasPdf: (entry) => {
         if (!entry.localItemID) return false;
-        return this.getFirstPdfAttachmentID(entry.localItemID) !== null;
+        return paperPdfAttachmentID(entry) !== null;
       },
       isRelated: (entry) => this.isEntryRelated(entry),
     };
@@ -14050,7 +13573,8 @@ toolbarbutton.zinspire-refresh.section-custom-button.zinspire-section-button-loa
           // Push current state to navigation history
           this.rememberCurrentItemForNavigation();
           InspireReferencePanelController.forwardStack = [];
-          await this.openPdfForLocalItem(entry.localItemID);
+          const pdf = paperPdfAttachmentID(entry);
+          if (pdf) await openAttachment(pdf);
           InspireReferencePanelController.syncBackButtonStates();
         }
       },
@@ -14082,7 +13606,7 @@ toolbarbutton.zinspire-refresh.section-custom-button.zinspire-section-button-loa
       },
       hasPdf: (entry) => {
         if (!entry.localItemID) return false;
-        return this.getFirstPdfAttachmentID(entry.localItemID) !== null;
+        return paperPdfAttachmentID(entry) !== null;
       },
       onCopyBibtex: async (entry) => {
         if (entry.recid) {
@@ -14135,9 +13659,9 @@ toolbarbutton.zinspire-refresh.section-custom-button.zinspire-section-button-loa
         // Called when author preview is hidden
       },
       isFavorite: (authorInfo: AuthorSearchInfo) => {
-        const favorites = this.getFavoriteAuthors();
+        const favorites = getFavoriteAuthors();
         return favorites.some((f) =>
-          this.isSameAuthor(f.authorSearchInfo, authorInfo),
+          isSameAuthor(f.authorSearchInfo, authorInfo),
         );
       },
       toggleFavorite: (authorInfo: AuthorSearchInfo) => {
@@ -14466,24 +13990,8 @@ toolbarbutton.zinspire-refresh.section-custom-button.zinspire-section-button-loa
   ): void {
     showAbstractCopyMenu(event, container, {
       notify: (message) => this.showToast(message),
-      onOpen: () => {
-        // Set flag to prevent preview/tooltip from hiding while menu is open
-        this.abstractContextMenuOpen = true;
-        // Phase 0.4 Refactor: Use HoverPreviewController
-        this.hoverPreview?.setContextMenuOpen(true);
-        if (this.abstractHideTimeout) {
-          clearTimeout(this.abstractHideTimeout);
-          this.abstractHideTimeout = undefined;
-        }
-      },
-      onClose: () => {
-        // Clear flag and schedule hide after menu closes
-        this.abstractContextMenuOpen = false;
-        // Phase 0.4 Refactor: HoverPreviewController schedules hide when context menu closes
-        this.hoverPreview?.setContextMenuOpen(false);
-        // Legacy: also schedule old tooltip hide
-        this.scheduleTooltipHide();
-      },
+      onOpen: () => this.hoverPreview?.setContextMenuOpen(true),
+      onClose: () => this.hoverPreview?.setContextMenuOpen(false),
     });
   }
 
@@ -14650,18 +14158,6 @@ toolbarbutton.zinspire-refresh.section-custom-button.zinspire-section-button-loa
    * Get the first PDF attachment ID for a parent item.
    * Returns the attachment ID if found, null otherwise.
    */
-  private getFirstPdfAttachmentID(parentItemID: number): number | null {
-    return firstPdfAttachmentID(parentItemID);
-  }
-
-  /**
-   * Open PDF for a local item.
-   * Returns true if PDF was opened successfully, false otherwise.
-   */
-  private async openPdfForLocalItem(itemID: number): Promise<boolean> {
-    return openLocalPdf(itemID);
-  }
-
   /**
    * Handle double-click on marker: open PDF if available.
    */
@@ -14672,7 +14168,7 @@ toolbarbutton.zinspire-refresh.section-custom-button.zinspire-section-button-loa
     }
 
     // Check for PDF presence first
-    const pdfID = this.getFirstPdfAttachmentID(entry.localItemID);
+    const pdfID = paperPdfAttachmentID(entry);
 
     // If PDF exists, save current state to history before navigation
     if (pdfID) {
@@ -14680,7 +14176,7 @@ toolbarbutton.zinspire-refresh.section-custom-button.zinspire-section-button-loa
     }
 
     // Attempt to open
-    const opened = await this.openPdfForLocalItem(entry.localItemID);
+    const opened = pdfID ? await openAttachment(pdfID) : false;
 
     // If not opened and strictly because no PDF existed, show toast
     if (!opened && !pdfID) {
@@ -14822,7 +14318,7 @@ toolbarbutton.zinspire-refresh.section-custom-button.zinspire-section-button-loa
     }
     const citations = entries.map((entry) => this.getCitationValue(entry));
     const totalCitations = citations.reduce((sum, value) => sum + value, 0);
-    const hIndex = this.calculateHIndex(citations);
+    const hIndex = calculateHIndex(citations);
     this.authorStats = {
       paperCount: entries.length,
       totalCitations,
@@ -15255,12 +14751,12 @@ toolbarbutton.zinspire-refresh.section-custom-button.zinspire-section-button-loa
     if (this.entryCitedSource?.authorSearchInfo) {
       const currentAuthor = this.entryCitedSource.authorSearchInfo;
       // Don't push if navigating to the same author
-      if (!this.isSameAuthor(currentAuthor, authorInfo)) {
+      if (!isSameAuthor(currentAuthor, authorInfo)) {
         // Remove any existing occurrence of current author from stack (avoid duplicates)
         this.authorNavigationStack = this.authorNavigationStack.filter(
           (s) =>
             s.authorSearchInfo &&
-            !this.isSameAuthor(s.authorSearchInfo, currentAuthor),
+            !isSameAuthor(s.authorSearchInfo, currentAuthor),
         );
         this.authorNavigationStack.push(this.entryCitedSource);
       }
@@ -15361,173 +14857,39 @@ toolbarbutton.zinspire-refresh.section-custom-button.zinspire-section-button-loa
   // Favorite Authors Management (FTR-FAVORITE-AUTHORS)
   // ═══════════════════════════════════════════════════════════════════════════
 
-  private getFavoriteAuthors(): FavoriteAuthor[] {
-    try {
-      const json = getPref("favorite_authors") as string;
-      return JSON.parse(json || "[]");
-    } catch {
-      return [];
-    }
-  }
-
-  private saveFavoriteAuthors(favorites: FavoriteAuthor[]): void {
-    setPref("favorite_authors", JSON.stringify(favorites));
-  }
-
   // ═══════════════════════════════════════════════════════════════════════════
   // Favorite Papers Management (FTR-FAVORITE-PAPERS)
   // ═══════════════════════════════════════════════════════════════════════════
 
-  private getFavoritePapers(): FavoritePaper[] {
-    try {
-      const json = getPref("favorite_papers") as string;
-      return JSON.parse(json || "[]");
-    } catch {
-      return [];
-    }
-  }
-
-  private saveFavoritePapers(favorites: FavoritePaper[]): void {
-    setPref("favorite_papers", JSON.stringify(favorites));
-  }
-
-  // ═══════════════════════════════════════════════════════════════════════════
-  // Favorite Presentations Management (FTR-FAVORITE-PRESENTATIONS)
-  // ═══════════════════════════════════════════════════════════════════════════
-
-  private getFavoritePresentations(): FavoritePresentation[] {
-    try {
-      const json = getPref("favorite_presentations") as string;
-      return JSON.parse(json || "[]");
-    } catch {
-      return [];
-    }
-  }
-
-  private saveFavoritePresentations(favorites: FavoritePresentation[]): void {
-    setPref("favorite_presentations", JSON.stringify(favorites));
-  }
-
-  private isPaperFavorite(recid?: string, itemID?: number): boolean {
-    const papers = this.getFavoritePapers();
-    const presentations = this.getFavoritePresentations();
-
-    const check = (f: FavoritePaper | FavoritePresentation) => {
-      // Priority 1: Match by itemID if both have it
-      if (itemID && f.itemID) {
-        return f.itemID === itemID;
-      }
-      // Priority 2: Fallback to recid if one is missing itemID
-      return !!recid && !!f.recid && f.recid === recid;
-    };
-
-    return papers.some(check) || presentations.some(check);
-  }
+  private getFavoritePapers = getFavoritePapers;
+  private saveFavoritePapers = saveFavoritePapers;
+  private getFavoritePresentations = getFavoritePresentations;
+  private saveFavoritePresentations = saveFavoritePresentations;
+  private isPaperFavorite = isPaperFavorite;
 
   private togglePaperFavorite(entry: InspireReferenceEntry): void {
-    if (!entry.recid && !entry.localItemID) return; // Cannot favorite without identifier
-
-    // Determine if this is a presentation
-    let isPresentation = false;
-    if (entry.localItemID) {
-      const item = Zotero.Items.get(entry.localItemID) as
-        | Zotero.Item
-        | undefined;
-      if (item?.itemType === "presentation") {
-        isPresentation = true;
-      }
-    }
-
-    const prefKey = isPresentation
-      ? "favorite_presentations"
-      : "favorite_papers";
-    const getFavorites = isPresentation
-      ? () => this.getFavoritePresentations()
-      : () => this.getFavoritePapers();
-    const saveFavorites = isPresentation
-      ? (favs: FavoritePresentation[]) => this.saveFavoritePresentations(favs)
-      : (favs: FavoritePaper[]) => this.saveFavoritePapers(favs);
-
-    const favorites = getFavorites();
-    const existingIndex = favorites.findIndex((f) => {
-      // Priority 1: Match by itemID if both have it
-      if (entry.localItemID && f.itemID) {
-        return f.itemID === entry.localItemID;
-      }
-      // Priority 2: Fallback to recid if one is missing itemID
-      return !!entry.recid && !!f.recid && f.recid === entry.recid;
-    });
-
-    if (existingIndex >= 0) {
-      favorites.splice(existingIndex, 1);
-      this.showToast(
-        getString(
-          isPresentation
-            ? "references-panel-favorite-presentation-removed"
-            : "references-panel-favorite-paper-removed",
-        ),
-      );
-    } else {
-      // Extract surname only from first author
-      const firstAuthorFull = entry.authors?.[0];
-      let authorSurname: string | undefined;
-      if (firstAuthorFull) {
-        // Author format is usually "Surname, FirstName" or "Surname"
-        const commaIdx = firstAuthorFull.indexOf(",");
-        authorSurname =
-          commaIdx > 0
-            ? firstAuthorFull.substring(0, commaIdx).trim()
-            : firstAuthorFull.trim();
-      }
-      const authors = authorSurname
-        ? entry.authors && entry.authors.length > 1
-          ? `${authorSurname} et al.`
-          : authorSurname
-        : undefined;
-      favorites.push({
-        recid: entry.recid || undefined,
-        itemID: entry.localItemID, // Save Zotero item ID for navigation
-        title: entry.title || entry.displayText || "Untitled",
-        authors,
-        year: entry.year ? parseInt(entry.year, 10) : undefined,
-        addedAt: Date.now(),
-      });
-      this.showToast(
-        getString(
-          isPresentation
-            ? "references-panel-favorite-presentation-added"
-            : "references-panel-favorite-paper-added",
-        ),
-      );
-    }
-    saveFavorites(favorites);
+    togglePaperFavorite(entry, (message) => this.showToast(message));
   }
 
   private isCurrentAuthorFavorite(): boolean {
     if (!this.entryCitedSource?.authorSearchInfo) {
       return false;
     }
-    const favorites = this.getFavoriteAuthors();
+    const favorites = getFavoriteAuthors();
     const current = this.entryCitedSource.authorSearchInfo;
     return favorites.some((f) =>
-      this.isSameAuthor(f.authorSearchInfo, current),
+      isSameAuthor(f.authorSearchInfo, current),
     );
-  }
-
-  private isSameAuthor(a: AuthorSearchInfo, b: AuthorSearchInfo): boolean {
-    if (a.recid && b.recid) return a.recid === b.recid;
-    if (a.bai && b.bai) return a.bai === b.bai;
-    return a.fullName.toLowerCase() === b.fullName.toLowerCase();
   }
 
   private toggleCurrentAuthorFavorite(): void {
     if (!this.entryCitedSource?.authorSearchInfo) {
       return;
     }
-    const favorites = this.getFavoriteAuthors();
+    const favorites = getFavoriteAuthors();
     const current = this.entryCitedSource.authorSearchInfo;
     const existingIndex = favorites.findIndex((f) =>
-      this.isSameAuthor(f.authorSearchInfo, current),
+      isSameAuthor(f.authorSearchInfo, current),
     );
     if (existingIndex >= 0) {
       favorites.splice(existingIndex, 1);
@@ -15540,7 +14902,7 @@ toolbarbutton.zinspire-refresh.section-custom-button.zinspire-section-button-loa
       });
       this.showToast(getString("references-panel-favorite-added"));
     }
-    this.saveFavoriteAuthors(favorites);
+    saveFavoriteAuthors(favorites);
     this.updateAuthorProfileCard();
   }
 
@@ -15548,40 +14910,26 @@ toolbarbutton.zinspire-refresh.section-custom-button.zinspire-section-button-loa
    * Toggle favorite status for any author (used by preview card).
    */
   private toggleAuthorFavorite(authorInfo: AuthorSearchInfo): void {
-    const favorites = this.getFavoriteAuthors();
-    const existingIndex = favorites.findIndex((f) =>
-      this.isSameAuthor(f.authorSearchInfo, authorInfo),
+    const added = toggleFavoriteAuthor(authorInfo);
+    this.showToast(
+      getString(
+        added ? "references-panel-favorite-added" : "references-panel-favorite-removed",
+      ),
     );
-    if (existingIndex >= 0) {
-      favorites.splice(existingIndex, 1);
-      this.showToast(getString("references-panel-favorite-removed"));
-    } else {
-      const label =
-        authorInfo.fullName.length > 30
-          ? authorInfo.fullName.substring(0, 27) + "..."
-          : authorInfo.fullName;
-      favorites.push({
-        authorSearchInfo: authorInfo,
-        label,
-        addedAt: Date.now(),
-      });
-      this.showToast(getString("references-panel-favorite-added"));
-    }
-    this.saveFavoriteAuthors(favorites);
     // Update profile card if viewing this author
     if (
       this.entryCitedSource?.authorSearchInfo &&
-      this.isSameAuthor(this.entryCitedSource.authorSearchInfo, authorInfo)
+      isSameAuthor(this.entryCitedSource.authorSearchInfo, authorInfo)
     ) {
       this.updateAuthorProfileCard();
     }
   }
 
   private removeFavoriteAuthor(index: number): void {
-    const favorites = this.getFavoriteAuthors();
+    const favorites = getFavoriteAuthors();
     if (index >= 0 && index < favorites.length) {
       favorites.splice(index, 1);
-      this.saveFavoriteAuthors(favorites);
+      saveFavoriteAuthors(favorites);
       // Re-render favorites list if in favorites view, otherwise render reference list
       if (this.isFavoritesViewActive) {
         this.renderFavoriteAuthorsList();
@@ -15592,7 +14940,7 @@ toolbarbutton.zinspire-refresh.section-custom-button.zinspire-section-button-loa
   }
 
   private reorderFavoriteAuthor(fromIndex: number, toIndex: number): void {
-    const favorites = this.getFavoriteAuthors();
+    const favorites = getFavoriteAuthors();
     if (
       fromIndex < 0 ||
       fromIndex >= favorites.length ||
@@ -15604,7 +14952,7 @@ toolbarbutton.zinspire-refresh.section-custom-button.zinspire-section-button-loa
     }
     const [item] = favorites.splice(fromIndex, 1);
     favorites.splice(toIndex, 0, item);
-    this.saveFavoriteAuthors(favorites);
+    saveFavoriteAuthors(favorites);
     this.renderFavoriteAuthorsList();
   }
 
@@ -15716,7 +15064,7 @@ toolbarbutton.zinspire-refresh.section-custom-button.zinspire-section-button-loa
     const filterText = this.filterText.toLowerCase().trim();
 
     // Get and filter authors
-    const allAuthors = this.getFavoriteAuthors();
+    const allAuthors = getFavoriteAuthors();
     const authors = filterText
       ? allAuthors.filter(
           (fav) =>
@@ -16567,37 +15915,43 @@ toolbarbutton.zinspire-refresh.section-custom-button.zinspire-section-button-loa
       this.showToast(getString("references-panel-toast-missing"));
       return null;
     }
-    if (!(await this.confirmNotInLibrary(entry))) {
-      return null;
-    }
-    const selection = await this.promptForSaveTarget(anchor);
-    if (!selection) {
-      return null;
-    }
-    const newItem = await this.importReference(entry.recid, selection);
-    if (newItem) {
-      entry.localItemID = newItem.id;
-      entry.displayText = buildDisplayText(entry);
-      // Invalidate searchText so it will be recalculated on next filter
-      entry.searchText = "";
-
-      // Update the clicked row immediately (marker + link + PDF button) without a full re-render.
-      // A full render can reset pagination/scroll and delay visual updates for the active row.
-      // Only a row that still shows this paper: if another list was drawn during the import,
-      // its papers have the rows, and this paper's state is read from the library when its
-      // list is drawn again.
-      const row =
-        this.rowShowing(entry, this.rowCache.get(entry.id)) ??
-        this.rowShowing(entry, this.entryRenderer?.getRowByEntryId(entry.id)) ??
-        this.rowShowing(entry, anchor);
-      if (row) {
-        this.rowCache.set(entry.id, row);
-        this.updateRowStatus(entry);
+    const release = beginReferenceImport(entry.recid);
+    if (!release) return null;
+    try {
+      if (!(await this.confirmNotInLibrary(entry))) {
+        return null;
       }
-      // ISSUE-110: optionally fetch the PDF right after adding (opt-in pref).
-      void this.maybeAutoFindFullText(entry, newItem);
+      const selection = await this.promptForSaveTarget(anchor);
+      if (!selection || !(await this.confirmNotInLibrary(entry))) {
+        return null;
+      }
+      const newItem = await this.importReference(entry.recid, selection);
+      if (newItem) {
+        entry.localItemID = newItem.id;
+        entry.displayText = buildDisplayText(entry);
+        // Invalidate searchText so it will be recalculated on next filter
+        entry.searchText = "";
+
+        // Update the clicked row immediately (marker + link + PDF button) without a full re-render.
+        // A full render can reset pagination/scroll and delay visual updates for the active row.
+        // Only a row that still shows this paper: if another list was drawn during the import,
+        // its papers have the rows, and this paper's state is read from the library when its
+        // list is drawn again.
+        const row =
+          this.rowShowing(entry, this.rowCache.get(entry.id)) ??
+          this.rowShowing(entry, this.entryRenderer?.getRowByEntryId(entry.id)) ??
+          this.rowShowing(entry, anchor);
+        if (row) {
+          this.rowCache.set(entry.id, row);
+          this.updateRowStatus(entry);
+        }
+        // ISSUE-110: optionally fetch the PDF right after adding (opt-in pref).
+        void this.maybeAutoFindFullText(entry, newItem);
+      }
+      return newItem ?? null;
+    } finally {
+      release();
     }
-    return newItem ?? null;
   }
 
   /**
@@ -16858,6 +16212,7 @@ toolbarbutton.zinspire-refresh.section-custom-button.zinspire-section-button-loa
   }
 
   private cancelActiveRequest() {
+    this.stopPublicationStatusRequest();
     try {
       this.activeAbort?.abort();
     } catch (_err) {
@@ -16868,6 +16223,47 @@ toolbarbutton.zinspire-refresh.section-custom-button.zinspire-section-button-loa
     // Invalidating it closes the race where an abort-unaware promise from the
     // previous item renders into the newly selected item's pane.
     this.pendingToken = undefined;
+  }
+
+  private stopPublicationStatusRequest(): void {
+    this.publicationStatusRequest?.controller?.abort();
+    this.publicationStatusRequest = undefined;
+  }
+
+  private loadCachedPublicationStatus(): void {
+    if (
+      !this.publishedOnlyFilterEnabled ||
+      (this.cacheSource !== "local" && this.cacheSource !== "memory")
+    ) {
+      this.stopPublicationStatusRequest();
+      return;
+    }
+    const entries = this.allEntries;
+    if (this.publicationStatusRequest?.entries === entries) return;
+    this.stopPublicationStatusRequest();
+    if (!entries.some((entry) =>
+      entry.recid && (entry.refereed === undefined || entry.citeable === undefined),
+    )) return;
+    const request = { entries, controller: createAbortController() };
+    this.publicationStatusRequest = request;
+    void enrichPublicationStatus(entries, request.controller?.signal)
+      .then(() => {
+        if (
+          this.publicationStatusRequest !== request ||
+          this.allEntries !== entries || !this.publishedOnlyFilterEnabled
+        ) return;
+        this.renderChart();
+        this.renderReferenceList({ preserveScroll: true });
+        if (this.viewMode === "entryCited" && this.entryCitedSource?.authorSearchInfo) {
+          this.updateAuthorStats(this.getEntriesForAuthorStats());
+          this.updateAuthorProfileCard();
+        }
+      })
+      .catch((error: unknown) => {
+        if (this.publicationStatusRequest === request) {
+          Zotero.debug(`[${config.addonName}] Cached publication status: ${error}`);
+        }
+      });
   }
 
   private promptForSaveTarget(
@@ -16964,171 +16360,6 @@ toolbarbutton.zinspire-refresh.section-custom-button.zinspire-section-button-loa
     popupReporter.notify(message);
   }
 
-  // ─────────────────────────────────────────────────────────────────────────────
-  // Abstract tooltip methods
-  // ─────────────────────────────────────────────────────────────────────────────
-
-  private scheduleAbstractTooltip(
-    entry: InspireReferenceEntry,
-    anchorEl: HTMLElement,
-  ) {
-    // Clear any existing timeout
-    if (this.abstractHoverTimeout) {
-      clearTimeout(this.abstractHoverTimeout);
-    }
-    // Cancel any pending fetch/hide timers
-    this.cancelTooltipHide();
-    this.abstractAbort?.abort();
-
-    // Delay before showing tooltip
-    this.abstractHoverTimeout = setTimeout(() => {
-      this.showAbstractTooltip(entry, anchorEl);
-    }, this.tooltipShowDelay);
-  }
-
-  private async showAbstractTooltip(
-    entry: InspireReferenceEntry,
-    anchorEl: HTMLElement,
-  ) {
-    // Use the main Zotero window document for reliable tooltip placement
-    const mainWindow = Zotero.getMainWindow();
-    const doc = mainWindow?.document || this.body.ownerDocument;
-
-    // Create tooltip if not exists
-    if (!this.abstractTooltip) {
-      this.abstractTooltip = doc.createElement("div");
-      this.abstractTooltip.classList.add("zinspire-abstract-tooltip");
-      applyAbstractTooltipStyle(this.abstractTooltip);
-      // Append to the main document's root element
-      // In Zotero 7, we need to find a suitable container that supports fixed positioning
-      const tooltipContainer =
-        doc.getElementById("browser") || // Zotero main browser element
-        doc.documentElement ||
-        doc.body;
-      if (tooltipContainer) {
-        tooltipContainer.appendChild(this.abstractTooltip);
-      }
-      // Add event listeners to keep tooltip visible when mouse is over it
-      this.abstractTooltip.addEventListener("mouseenter", () => {
-        this.cancelTooltipHide();
-      });
-      this.abstractTooltip.addEventListener("mouseleave", () => {
-        this.scheduleTooltipHide();
-      });
-      // Handle Ctrl+C / Cmd+C for copying selected text
-      // Use document-level listener since XUL elements may not receive keyboard events reliably
-      const handleCopyShortcut = async (e: KeyboardEvent) => {
-        // Only handle if tooltip is visible and has selected text
-        if (
-          !this.abstractTooltip ||
-          this.abstractTooltip.style.display === "none"
-        ) {
-          return;
-        }
-        if ((e.ctrlKey || e.metaKey) && e.key === "c") {
-          const selection = mainWindow?.getSelection?.();
-          const selectedText = selection?.toString();
-          if (selectedText) {
-            e.preventDefault();
-            e.stopPropagation();
-            await copyToClipboard(selectedText);
-          }
-        }
-      };
-      doc.addEventListener("keydown", handleCopyShortcut, true);
-
-      // Right-click context menu for copy options (Copy / Copy as LaTeX)
-      this.abstractTooltip.addEventListener("contextmenu", (e) => {
-        e.preventDefault();
-        e.stopPropagation();
-        this.showAbstractContextMenu(e, this.abstractTooltip!);
-      });
-    }
-
-    // Get cached strings for performance
-    const s = getCachedStrings();
-
-    // Position the tooltip - if positioning fails (anchor not visible), don't show
-    if (!this.positionTooltip(anchorEl)) {
-      return;
-    }
-    this.abstractTooltip.style.display = "block";
-
-    // Check if we already have the abstract cached
-    if (entry.abstract !== undefined) {
-      const cached =
-        entry.abstract && entry.abstract.trim().length
-          ? entry.abstract
-          : s.noAbstract;
-      await this.renderAbstractContent(cached);
-      return;
-    }
-
-    // Show loading state
-    this.abstractTooltip.textContent =
-      s.loadingAbstract || "Loading abstract...";
-
-    // Try to get abstract from local library first
-    if (entry.localItemID) {
-      const localItem = Zotero.Items.get(entry.localItemID);
-      if (localItem) {
-        const localAbstract = localItem.getField("abstractNote") as string;
-        if (localAbstract?.trim()) {
-          entry.abstract = localAbstract.trim();
-          if (this.abstractTooltip) {
-            await this.renderAbstractContent(entry.abstract);
-          }
-          return;
-        }
-      }
-    }
-
-    // Fetch from INSPIRE API if not in library or no abstract locally
-    if (entry.recid) {
-      entry.abstractLoading = true;
-      const controller = createAbortController();
-      this.abstractAbort = controller;
-      try {
-        const abstract = await fetchInspireAbstract(
-          entry.recid,
-          this.abstractAbort?.signal,
-        );
-        entry.abstract = abstract || "";
-        entry.abstractLoading = false;
-        if (
-          this.abstractTooltip &&
-          this.abstractTooltip.style.display !== "none"
-        ) {
-          await this.renderAbstractContent(entry.abstract || s.noAbstract);
-        }
-      } catch (_err) {
-        entry.abstractLoading = false;
-        if (
-          this.abstractTooltip &&
-          this.abstractTooltip.style.display !== "none"
-        ) {
-          this.abstractTooltip.textContent =
-            s.noAbstract || "No abstract available";
-        }
-      }
-    } else {
-      entry.abstract = "";
-      this.abstractTooltip.textContent =
-        s.noAbstract || "No abstract available";
-    }
-  }
-
-  /**
-   * Render abstract content with LaTeX handling (Unicode fallback)
-   * Stores original text in data attribute for "Copy as LaTeX" feature
-   */
-  private async renderAbstractContent(abstract: string) {
-    if (!this.abstractTooltip) return;
-    // Store original text for "Copy as LaTeX" context menu option
-    this.abstractTooltip.dataset.latexSource = abstract;
-    await renderMathContent(abstract, this.abstractTooltip);
-  }
-
   /**
    * Handle BibTeX copy button click.
    * Fetches BibTeX from INSPIRE and copies to clipboard.
@@ -17204,47 +16435,6 @@ toolbarbutton.zinspire-refresh.section-custom-button.zinspire-section-button-loa
     }, 1500);
   }
 
-  private hideAbstractTooltip() {
-    // Schedule hide with a small delay to allow mouse to move to tooltip
-    this.scheduleTooltipHide();
-  }
-
-  private handleTitleMouseLeave(event: MouseEvent) {
-    const related = event.relatedTarget as Node | null;
-    if (
-      related &&
-      this.abstractTooltip &&
-      (related === this.abstractTooltip ||
-        this.abstractTooltip.contains(related))
-    ) {
-      // Pointer is moving toward the tooltip, keep delayed hide
-      this.hideAbstractTooltip();
-      return;
-    }
-    // Pointer is moving elsewhere; hide immediately
-    this.doHideTooltip();
-  }
-
-  private scheduleTooltipHide() {
-    // Don't schedule hide if context menu is open
-    if (this.abstractContextMenuOpen) {
-      return;
-    }
-    // Clear any existing hide timeout
-    this.cancelTooltipHide();
-    // Schedule hide after a short delay (allows user to move mouse to tooltip)
-    this.abstractHideTimeout = setTimeout(() => {
-      this.doHideTooltip();
-    }, this.tooltipHideDelay);
-  }
-
-  private cancelTooltipHide() {
-    if (this.abstractHideTimeout) {
-      clearTimeout(this.abstractHideTimeout);
-      this.abstractHideTimeout = undefined;
-    }
-  }
-
   /**
    * Handle TeX key copy button click.
    * Copies INSPIRE texkey to clipboard.
@@ -17271,33 +16461,7 @@ toolbarbutton.zinspire-refresh.section-custom-button.zinspire-section-button-loa
     };
 
     try {
-      let texkey = entry.texkey?.trim() || "";
-
-      // Priority 2: Check Zotero library if entry exists locally
-      if (!texkey && entry.localItemID) {
-        try {
-          const item = Zotero.Items.get(entry.localItemID);
-          if (item) {
-            const citationKey = (
-              item.getField("citationKey") as string | undefined
-            )?.trim();
-            if (citationKey) {
-              texkey = citationKey;
-              entry.texkey = citationKey;
-            }
-          }
-        } catch {
-          // Ignore errors when getting Zotero item
-        }
-      }
-
-      // Priority 3: Fetch from INSPIRE API
-      if (!texkey && entry.recid) {
-        texkey = (await fetchInspireTexkey(entry.recid)) || "";
-        if (texkey) {
-          entry.texkey = texkey;
-        }
-      }
+      const texkey = await entryTexkey(entry);
 
       if (!texkey) {
         throw new Error("Texkey not found");
@@ -17355,6 +16519,10 @@ toolbarbutton.zinspire-refresh.section-custom-button.zinspire-section-button-loa
     entry: InspireReferenceEntry,
     button: HTMLButtonElement,
   ) {
+    if (button.dataset.state === "online" && button.dataset.url) {
+      Zotero.launchURL(button.dataset.url);
+      return;
+    }
     if (!entry.localItemID) {
       return;
     }
@@ -17367,7 +16535,8 @@ toolbarbutton.zinspire-refresh.section-custom-button.zinspire-section-button-loa
       this.rememberCurrentItemForNavigation();
       InspireReferencePanelController.forwardStack = [];
       // Open PDF in reader
-      await this.openPdfForLocalItem(entry.localItemID);
+      const pdf = paperPdfAttachmentID(entry);
+      if (pdf) await openAttachment(pdf);
       InspireReferencePanelController.syncBackButtonStates();
     } else if (state === "find-pdf") {
       // Find Full Text - use Zotero's built-in PDF finder. The search takes
@@ -17382,94 +16551,6 @@ toolbarbutton.zinspire-refresh.section-custom-button.zinspire-section-button-loa
           pdfFind: getString("references-panel-pdf-find" as FluentMessageId),
         },
       );
-    }
-  }
-
-  private doHideTooltip() {
-    // Clear show timeout
-    if (this.abstractHoverTimeout) {
-      clearTimeout(this.abstractHoverTimeout);
-      this.abstractHoverTimeout = undefined;
-    }
-    // Cancel any pending RAF for tooltip position update
-    if (this.tooltipRAF) {
-      const win =
-        this.body.ownerDocument?.defaultView || Zotero.getMainWindow();
-      const caf = win.cancelAnimationFrame || win.clearTimeout;
-      caf(this.tooltipRAF);
-      this.tooltipRAF = undefined;
-    }
-    // Cancel any pending fetch
-    this.abstractAbort?.abort();
-    this.abstractAbort = undefined;
-
-    // Hide tooltip
-    if (this.abstractTooltip) {
-      this.abstractTooltip.style.display = "none";
-      this.abstractTooltip.textContent = "";
-    }
-  }
-
-  private updateTooltipPosition(anchorEl: HTMLElement) {
-    // Throttle tooltip position updates using requestAnimationFrame
-    // This prevents excessive DOM updates during fast mouse movement
-    if (this.tooltipRAF) {
-      return; // Skip if previous frame hasn't rendered yet
-    }
-    const win = this.body.ownerDocument?.defaultView || Zotero.getMainWindow();
-    const raf =
-      win.requestAnimationFrame ||
-      ((cb: FrameRequestCallback) => win.setTimeout(cb, RAF_FALLBACK_MS));
-    this.tooltipRAF = raf(() => {
-      this.tooltipRAF = undefined;
-      if (
-        this.abstractTooltip &&
-        this.abstractTooltip.style.display !== "none"
-      ) {
-        // Hide tooltip if positioning fails (anchor scrolled out of view)
-        if (!this.positionTooltip(anchorEl)) {
-          this.doHideTooltip();
-        }
-      }
-    });
-  }
-
-  private positionTooltip(anchorEl: HTMLElement): boolean {
-    if (!this.abstractTooltip) return false;
-    const success = positionFloatingElement(this.abstractTooltip, anchorEl, {
-      spacing: 12,
-      edgeMargin: 10,
-      fallbackWidth: 400,
-      fallbackHeight: 150,
-    });
-    // If positioning failed (anchor not visible), hide tooltip
-    if (!success) {
-      this.abstractTooltip.style.display = "none";
-    }
-    return success;
-  }
-
-  /**
-   * Immediately hide the abstract tooltip without delay (FTR-HOVER-PREVIEW)
-   * Called when showing preview card to avoid visual conflict
-   */
-  private hideAbstractTooltipImmediate() {
-    // Cancel any pending show/hide
-    if (this.abstractHoverTimeout) {
-      clearTimeout(this.abstractHoverTimeout);
-      this.abstractHoverTimeout = undefined;
-    }
-    if (this.abstractHideTimeout) {
-      clearTimeout(this.abstractHideTimeout);
-      this.abstractHideTimeout = undefined;
-    }
-    // Cancel any pending fetch
-    this.abstractAbort?.abort();
-    this.abstractAbort = undefined;
-    // Hide tooltip
-    if (this.abstractTooltip) {
-      this.abstractTooltip.style.display = "none";
-      this.abstractTooltip.textContent = "";
     }
   }
 
@@ -17490,15 +16571,20 @@ toolbarbutton.zinspire-refresh.section-custom-button.zinspire-section-button-loa
       getFilteredEntries: () => this.getFilteredEntries(this.allEntries),
       // The References panel's rows have INSPIRE records: the INSPIRE import
       importEntry: async (entry, target, signal) => {
-        const item = await this.importReference(entry.recid!, target, signal);
-        if (item) return { status: "added", route: "inspire", item, notes: [] };
-        return signal.aborted
-          ? { status: "cancelled" }
-          : {
-              status: "failed",
-              reason: "inspireRecord",
-              message: `INSPIRE record ${entry.recid} not imported`,
-            };
+        const release = beginReferenceImport(entry.recid!);
+        try {
+          const item = release && await this.importReference(entry.recid!, target, signal);
+          if (item) return { status: "added", route: "inspire", item, notes: [] };
+          return signal.aborted
+            ? { status: "cancelled" }
+            : {
+                status: "failed",
+                reason: "inspireRecord",
+                message: `INSPIRE record ${entry.recid} not imported`,
+              };
+        } finally {
+          release?.();
+        }
       },
       promptForSaveTarget: (anchor) => this.promptForSaveTarget(anchor),
       // The panel's notices and the import's progress: popups by the main

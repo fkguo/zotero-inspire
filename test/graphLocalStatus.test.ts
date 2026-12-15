@@ -429,13 +429,13 @@ describe("batch import: duplicate check against the library", () => {
     },
   );
 
-  it("gives the first of several items with a paper's identifier", async () => {
+  it("prefers a copy with an INSPIRE record when looking up by arXiv only", async () => {
     const withoutRecid = lib.put({ fields: { extra: "arXiv:2301.12345" } });
     const withRecid = lib.put({ fields: pluginFields("999") });
     await lib.edit(withRecid, { extra: "arXiv:2301.12345" });
     const m = manager();
     const duplicates = await findDuplicates([
-      entry("100", { arxivDetails: { id: "2301.12345" } }),
+      entry("100", { recid: undefined, arxivDetails: { id: "2301.12345" } }),
     ]);
     // The item with a recid comes first
     expect(duplicates.get("e100")).toEqual({

@@ -37,6 +37,8 @@ function pages(): InspireReferenceEntry[][] {
   return [
     [
       entry("article-1", {
+        refereed: true,
+        citeable: true,
         displayText: "Hidden-charm pentaquarks",
         documentType: ["article"],
         publicationInfo: { journal_title: "Phys. Rev. D" },
@@ -45,6 +47,8 @@ function pages(): InspireReferenceEntry[][] {
         year: "2024",
       }),
       entry("review-1", {
+        refereed: true,
+        citeable: true,
         displayText: "Hadronic molecules",
         documentType: ["review"],
         publicationInfo: { journal_title: "Rev. Mod. Phys." },
@@ -63,6 +67,8 @@ function pages(): InspireReferenceEntry[][] {
         year: "2025",
       }),
       entry("review-2", {
+        refereed: true,
+        citeable: true,
         displayText: "Exotic hadrons",
         documentType: ["review"],
         publicationInfo: { journal_title: "Prog. Part. Nucl. Phys." },
@@ -71,6 +77,8 @@ function pages(): InspireReferenceEntry[][] {
         year: "2023",
       }),
       entry("collab-2", {
+        refereed: true,
+        citeable: true,
         displayText: "Observation of pentaquark states",
         documentType: ["article"],
         publicationInfo: { journal_title: "Phys. Rev. Lett." },

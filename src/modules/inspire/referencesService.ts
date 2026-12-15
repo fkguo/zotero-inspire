@@ -322,6 +322,8 @@ export async function enrichReferencesEntries(
     // FTR-AUTHOR-PROFILE-FIX: Also require authorSearchInfos for author profile lookup
     const hasAllData =
       typeof entry.citationCount === "number" &&
+      typeof entry.refereed === "boolean" &&
+      typeof entry.citeable === "boolean" &&
       entry.title &&
       entry.title !== strings.noTitle &&
       !isPlaceholderEntryTitle(entry, strings) &&
@@ -592,6 +594,8 @@ function applyMetadataToEntry(
   strings: ReturnType<typeof getCachedStrings>,
 ): void {
   if (!metadata) return;
+  entry.refereed = metadata.refereed === true;
+  entry.citeable = metadata.citeable === true;
 
   // Citation count update
   if (typeof metadata.citation_count === "number") {

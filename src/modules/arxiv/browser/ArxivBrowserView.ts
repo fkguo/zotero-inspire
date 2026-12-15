@@ -329,6 +329,7 @@ export class ArxivBrowserView {
   private wantedIndex: number | null = null;
   /** The days marked read, of every subscription */
   private readonly reading: ReadingState;
+  private readonly hiddenReadDays = new Map<string, Set<string>>();
   readonly actions: BrowserActions;
   /** Adding papers and relating them */
   readonly library: LibraryActions;
@@ -435,6 +436,12 @@ export class ArxivBrowserView {
       () => this.onLoaderChange(),
       this.clock,
       (subscription, dates) => {
+        if (this.root.hidden) {
+          const pending = this.hiddenReadDays.get(subscription.id) ?? new Set();
+          for (const date of dates) pending.add(date);
+          this.hiddenReadDays.set(subscription.id, pending);
+          return;
+        }
         this.reading.setRead(subscription.id, dates, true);
         this.dayPicker.refreshMarks();
       },
@@ -1043,6 +1050,23 @@ export class ArxivBrowserView {
       title: paper.title,
       url: htmlUrl(paper.id),
     });
+  }
+
+  /** Show the arXiv pane and mark any listings that became ready while hidden. */
+  setActive(active: boolean): void {
+    this.root.hidden = !active;
+    if (!active) {
+      this.authorCard.hide();
+      this.paperCard.hide();
+      this.citationCards.clear();
+      return;
+    }
+    if (!this.hiddenReadDays.size) return;
+    for (const [subscription, dates] of this.hiddenReadDays) {
+      this.reading.setRead(subscription, [...dates], true);
+    }
+    this.hiddenReadDays.clear();
+    this.dayPicker.refreshMarks();
   }
 
   dispose(): void {
@@ -2180,6 +2204,7 @@ export class ArxivBrowserView {
    * page, INSPIRE link and BibTeX
    */
   private readonly onContextMenu = (event: MouseEvent): void => {
+    if (this.root.hidden) return;
     const target = event.target as Element | null;
     const pane = target?.closest<HTMLElement>(PANES);
     if (!target || !pane) return;
@@ -2262,6 +2287,7 @@ export class ArxivBrowserView {
       this.doc.defaultView?.close();
       return;
     }
+    if (this.root.hidden) return;
     if (
       this.paperNotes.isOpen ||
       this.root.querySelector(".arxiv-browser__backdrop")

@@ -1,3 +1,4 @@
+import { makeDialogDraggable } from "../utils/dialogDrag";
 import { getString } from "../utils/locale";
 import type { AmbiguousCandidate } from "./inspire/pdfAnnotate/types";
 import { isDarkMode, getPickerColors } from "./inspire/styles";
@@ -1160,49 +1161,7 @@ export function showTargetPickerUI(
     header.style.cursor = "move"; // Indicate draggable
     panel.appendChild(header);
 
-    // Drag logic
-    let isDragging = false;
-    let startX = 0;
-    let startY = 0;
-    let startLeft = 0;
-    let startTop = 0;
-
-    const onDragStart = (e: MouseEvent) => {
-      if (e.target !== header) return;
-      isDragging = true;
-      startX = e.clientX;
-      startY = e.clientY;
-      startLeft = panel.offsetLeft;
-      startTop = panel.offsetTop;
-
-      // Remove bottom constraint if set, switch to top
-      if (panel.style.bottom) {
-        const rect = panel.getBoundingClientRect();
-        panel.style.bottom = "auto";
-        panel.style.top = `${rect.top}px`;
-        startTop = rect.top;
-      }
-
-      doc.addEventListener("mousemove", onDragMove);
-      doc.addEventListener("mouseup", onDragEnd);
-      e.preventDefault();
-    };
-
-    const onDragMove = (e: MouseEvent) => {
-      if (!isDragging) return;
-      const dx = e.clientX - startX;
-      const dy = e.clientY - startY;
-      panel.style.left = `${startLeft + dx}px`;
-      panel.style.top = `${startTop + dy}px`;
-    };
-
-    const onDragEnd = () => {
-      isDragging = false;
-      doc.removeEventListener("mousemove", onDragMove);
-      doc.removeEventListener("mouseup", onDragEnd);
-    };
-
-    header.addEventListener("mousedown", onDragStart);
+    const stopDragging = makeDialogDraggable(panel, header);
 
     const filterInput = doc.createElement("input");
     filterInput.classList.add("zinspire-collection-picker__filter");
@@ -1941,6 +1900,7 @@ export function showTargetPickerUI(
         return;
       }
       isFinished = true;
+      stopDragging();
       overlay.remove();
       filterInput.removeEventListener("input", applyFilter);
       list.removeEventListener("click", onListClick);

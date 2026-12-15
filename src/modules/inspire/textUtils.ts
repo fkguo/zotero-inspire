@@ -152,6 +152,26 @@ export function ensureSearchText(entry: InspireReferenceEntry): string {
   return entry.searchText;
 }
 
+/** Each group is one input token and its normalized alternatives. */
+export function getEntryFilterGroups(text: string): string[][] {
+  return parseFilterTokens(text)
+    .map(({ text, quoted }) =>
+      buildFilterTokenVariants(text, { ignoreSpaceDot: quoted }),
+    )
+    .filter((variants) => variants.length > 0);
+}
+
+export function matchesEntryFilter(
+  entry: InspireReferenceEntry,
+  groups: readonly string[][],
+): boolean {
+  if (!groups.length) return true;
+  const indexed = ensureSearchText(entry);
+  return groups.every((variants) =>
+    variants.some((token) => indexed.includes(token)),
+  );
+}
+
 // ─────────────────────────────────────────────────────────────────────────────
 // Year Normalization
 // ─────────────────────────────────────────────────────────────────────────────

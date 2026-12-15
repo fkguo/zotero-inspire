@@ -9,7 +9,7 @@ import { config } from "../../../../package.json";
 import { PdfButtonState, renderPdfButtonIcon } from "../../pickerUI";
 import { isDarkMode } from "../styles";
 import { ReaderTabHelper } from "../utils";
-import { loadedItem } from "./localStatus";
+import { loadedItem, type LocalPaper } from "./localStatus";
 
 /**
  * The ID of the item's first attachment that `matches`, or null (also for an
@@ -34,7 +34,7 @@ export function firstAttachmentID(
     throw err;
   }
   for (const id of attachmentIDs) {
-    const attachment = Zotero.Items.get(id) as Zotero.Item | undefined;
+    const attachment = loadedItem(id);
     if (attachment && matches(attachment)) {
       return id;
     }
@@ -48,6 +48,17 @@ export function firstPdfAttachmentID(parentItemID: number): number | null {
     parentItemID,
     (attachment) => !!attachment.isPDFAttachment?.(),
   );
+}
+
+/** The first PDF across the paper's library copies, in lookup order. */
+export function paperPdfAttachmentID(paper: LocalPaper): number | null {
+  const ids =
+    paper.localItemIDs ?? (paper.localItemID ? [paper.localItemID] : []);
+  for (const id of ids) {
+    const attachment = firstPdfAttachmentID(id);
+    if (attachment) return attachment;
+  }
+  return null;
 }
 
 /**

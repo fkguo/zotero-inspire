@@ -154,9 +154,12 @@ describe("References panel row", () => {
     expect(part(row, "pdf").disabled).toBe(false);
   });
 
-  it("disables the PDF button for a paper not in the library", () => {
+  it("disables the PDF button when a paper has no local or arXiv PDF", () => {
     const renderer = new EntryListRenderer({ document: main.document });
-    const row = renderer.createRow(paper(), context({ hasPdf: () => true }));
+    const row = renderer.createRow(
+      paper({ arxivDetails: undefined }),
+      context({ hasPdf: () => true }),
+    );
     expect([
       part(row, "dot").textContent,
       part(row, "dot").dataset.state,
@@ -171,6 +174,17 @@ describe("References panel row", () => {
     expect(part(row, "checkbox").checked).toBe(false);
     expect(part(row, "pdf").dataset.state).toBe("disabled");
     expect(part(row, "pdf").disabled).toBe(true);
+  });
+
+  it("links to the arXiv PDF of a paper outside the library", () => {
+    const renderer = new EntryListRenderer({ document: main.document });
+    const row = renderer.createRow(
+      paper({ arxivDetails: { id: "2301.12345v2" } }),
+      context(),
+    );
+    expect(part(row, "pdf").dataset.state).toBe("online");
+    expect(part(row, "pdf").dataset.url).toBe("https://arxiv.org/pdf/2301.12345");
+    expect(part(row, "pdf").disabled).toBe(false);
   });
 
   it("disables BibTeX without an INSPIRE record, and the TeX key without either", () => {

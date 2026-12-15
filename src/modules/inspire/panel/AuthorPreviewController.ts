@@ -219,6 +219,7 @@ export class AuthorPreviewController {
    * Schedule author preview to hide after delay.
    */
   scheduleHide(): void {
+    this.cancelShow();
     this.cancelHide();
     this.hideTimeout = setTimeout(() => {
       this.hide();

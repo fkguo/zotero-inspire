@@ -11,7 +11,7 @@
 import { config } from "../../../../package.json";
 import { getArxivApiScheduler, getArxivWebScheduler } from "../arxivFetch";
 import { onLibraryIndexChange } from "../../inspire/library/arxivIndex";
-import { ArxivBrowserView } from "./ArxivBrowserView";
+import { BrowserWorkspace } from "./BrowserWorkspace";
 import { followItems, itemsWithArxivIds } from "./browserLibrary";
 
 export const ARXIV_BROWSER_WINDOWTYPE = `${config.addonRef}:arxiv-browser`;
@@ -37,7 +37,7 @@ export type ArxivBrowserContentFactory = (
 ) => ArxivBrowserContent;
 
 const createView: ArxivBrowserContentFactory = (root) =>
-  new ArxivBrowserView(root, {
+  new BrowserWorkspace(root, {
     inLibrary: itemsWithArxivIds,
     followLibrary: onLibraryIndexChange,
     followItems,

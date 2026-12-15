@@ -304,9 +304,9 @@ describe("A title with a subscript that has no Unicode form", () => {
     const link = titleLink(row);
     const sub = link.querySelector("sub")!;
     const shows = vi
-      .spyOn(controller, "scheduleAbstractTooltip")
+      .spyOn(controller.titleTooltip, "schedule")
       .mockImplementation(() => undefined);
-    const hides = vi.spyOn(controller, "doHideTooltip");
+    const hides = vi.spyOn(controller.titleTooltip, "leave");
     /** The pointer goes from one element onto another */
     const move = (from: Element, to: Element) => {
       const { MouseEvent } = doc.defaultView!;

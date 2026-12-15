@@ -172,6 +172,13 @@ export const ARXIV_QUICK_FILTER_CONFIGS: readonly QuickFilterConfig[] = [
     (type) => QUICK_FILTER_CONFIGS.find((config) => config.type === type)!,
   ),
 ].map((config) => {
+  if (config.type === "publishedOnly") {
+    return {
+      ...config,
+      labelKey: "arxiv-browser-quick-filter-journal",
+      tooltipKey: "arxiv-browser-quick-filter-journal-tooltip",
+    };
+  }
   // In the window's words: papers
   const tooltipKey = ARXIV_TOOLTIPS[config.type];
   return tooltipKey ? { ...config, tooltipKey } : config;

@@ -1,3 +1,4 @@
+import { beginReferenceImport } from "../../inspire/library/importGuard";
 // ─────────────────────────────────────────────────────────────────────────────
 // Adding the arXiv browser's papers to the library, relating them to items
 // the user chooses (Zotero's Select Items dialog, relatedItemsDialog.ts) and
@@ -90,9 +91,9 @@ export interface LibraryActionsOptions {
   host: HTMLElement;
   list(): HTMLElement;
   /** A paper was added as `item`: its rows show it in the library */
-  onAdded(entry: BrowserEntry, item: Zotero.Item): void;
+  onAdded?(entry: BrowserEntry, item: Zotero.Item): void;
   /** Relations of the paper's items changed */
-  onRelationChange(entry: BrowserEntry): void;
+  onRelationChange?(entry: BrowserEntry): void;
   showInLibrary(itemIDs: readonly number[]): void;
   /** Adds papers (default: the router, addArxivPapers) */
   addPapers?: typeof addArxivPapers;
@@ -152,8 +153,12 @@ function libraryName(libraryID: number): string {
   return (library && library.name) || String(libraryID);
 }
 
-const idOf = (entry: InspireReferenceEntry) =>
-  (entry as BrowserEntry).listing.id;
+function displayReference(entry: InspireReferenceEntry): string {
+  const listing = (entry as Partial<BrowserEntry>).listing;
+  return listing
+    ? `arXiv:${listing.id}`
+    : `INSPIRE ${entry.recid ?? entry.title}`;
+}
 
 export class LibraryActions {
   private readonly reporter: WindowReporter;
@@ -217,68 +222,85 @@ export class LibraryActions {
     anchor: HTMLElement,
   ): Promise<void> {
     const recid = entry.recid;
-    const job = `recid:${recid}`;
-    if (!recid || this.adding.has(job)) return;
-    const name = entry.title ? `“${entry.title}”` : `INSPIRE ${recid}`;
+    const release = recid && beginReferenceImport(recid);
+    if (!release) return;
+    try {
+      if (await this.referenceAlreadyAdded(entry)) return;
+      const target = await this.chooseTarget(anchor);
+      if (!target || (await this.referenceAlreadyAdded(entry))) return;
+      const name = entry.title ? `“${entry.title}”` : `INSPIRE ${recid}`;
+      const progress = this.reporter.startProgress(
+        getString("arxiv-browser-adding", { args: { id: name } }),
+      );
+      let item: Zotero.Item | null = null;
+      let failure = getString("references-panel-toast-missing");
+      try {
+        item = await (this.options.addRecord ?? createItemFromInspireRecord)(
+          recid,
+          target,
+        );
+      } catch (error) {
+        failure = String(error);
+      } finally {
+        progress.close();
+      }
+      if (this.disposed) return;
+      if (!item) {
+        this.reporter.ask(
+          getString("arxiv-browser-not-added", {
+            args: { id: name, reason: failure },
+          }),
+          [],
+        );
+        return;
+      }
+      entry.localItemID = item.id;
+      entry.localItemIDs = [item.id];
+      this.reporter.ask(
+        getString("arxiv-browser-added", {
+          args: { id: name, target: target.name },
+        }),
+        [this.showAction([item.id])],
+      );
+      if (getPref("auto_find_fulltext_on_import") === true)
+        void findFullText(item.id);
+    } finally {
+      release();
+    }
+  }
+
+  private async referenceAlreadyAdded(
+    entry: InspireReferenceEntry,
+  ): Promise<boolean> {
     await refreshLocalState([entry]);
-    if (this.disposed) return;
-    // The library could not be read: not added (it may have the paper)
+    if (this.disposed) return true;
     if (entry.localStatusUnknown) {
       this.reporter.notify(
         getString("references-panel-library-lookup-failed-add"),
       );
-      return;
+      return true;
     }
-    if (entry.localItemID) {
-      this.reporter.ask(getString("references-panel-dot-local"), [
-        this.showAction(entry.localItemIDs ?? [entry.localItemID]),
-      ]);
-      return;
-    }
-    const target = await this.chooseTarget(anchor);
-    if (!target) return;
-    this.adding.add(job);
-    const progress = this.reporter.startProgress(
-      getString("arxiv-browser-adding", { args: { id: name } }),
-    );
-    let item: Zotero.Item | null = null;
-    let failure = getString("references-panel-toast-missing");
-    try {
-      item = await (this.options.addRecord ?? createItemFromInspireRecord)(
-        recid,
-        target,
-      );
-    } catch (error) {
-      failure = String(error);
-    } finally {
-      progress.close();
-      this.adding.delete(job);
-    }
-    if (this.disposed) return;
-    if (!item) {
-      this.reporter.ask(
-        getString("arxiv-browser-not-added", {
-          args: { id: name, reason: failure },
-        }),
-        [],
-      );
-      return;
-    }
-    entry.localItemID = item.id;
-    entry.localItemIDs = [item.id];
-    this.reporter.ask(
-      getString("arxiv-browser-added", {
-        args: { id: name, target: target.name },
-      }),
-      [this.showAction([item.id])],
-    );
-    if (getPref("auto_find_fulltext_on_import") === true) {
-      void findFullText(item.id).catch((error) =>
-        Zotero.debug(
-          `[${config.addonName}] Find full text after adding failed: ${error}`,
-        ),
-      );
-    }
+    if (!entry.localItemID) return false;
+    this.reporter.ask(getString("references-panel-dot-local"), [
+      this.showAction(entry.localItemIDs ?? [entry.localItemID]),
+    ]);
+    return true;
+  }
+
+  /** Standalone search has no source paper: Zotero asks which items to link. */
+  async relateReference(
+    entry: InspireReferenceEntry,
+    anchor: HTMLElement,
+  ): Promise<void> {
+    if (!entry.localItemID) await this.addReference(entry, anchor);
+    if (this.disposed || !entry.localItemID) return;
+    const item = (await Zotero.Items.getAsync(entry.localItemID)) as
+      | Zotero.Item
+      | undefined;
+    if (!item?.isEditable()) return;
+    const chosen = await this.options.pickRelated(item.libraryID);
+    if (!chosen.length || this.disposed) return;
+    this.tellRelation(await linkItems(item, chosen), chosen);
   }
 
   private async addTo(
@@ -323,7 +345,7 @@ export class LibraryActions {
       void this.addTo(entry, target, { ...choice, ...more });
     switch (outcome.status) {
       case "added": {
-        this.options.onAdded(entry, outcome.item);
+        this.options.onAdded?.(entry, outcome.item);
         this.reporter.ask(
           [
             getString("arxiv-browser-added", {
@@ -448,7 +470,7 @@ export class LibraryActions {
         : getString("arxiv-browser-batch-none-added", { args: { total } }),
     ];
     const line = (paper: AddedPaper | NotAddedPaper, reason: string) =>
-      `arXiv:${idOf(paper.entries[0])} — ${reason}`;
+      `${displayReference(paper.entries[0])} — ${reason}`;
     // Papers the cancel stopped are counted, not listed
     const notAdded = result.notAdded.filter(
       (paper) => paper.outcome.status !== "cancelled",
@@ -600,11 +622,11 @@ export class LibraryActions {
     return related;
   }
 
-  isRelated(entry: BrowserEntry): boolean {
+  isRelated(entry: InspireReferenceEntry): boolean {
     return (entry.localItemIDs ?? [entry.localItemID]).some(
       (itemID) =>
         itemID !== undefined &&
-        (loadedItem(itemID)?.relatedItems.length ?? 0) > 0,
+        (loadedItem(itemID)?.relatedItems?.length ?? 0) > 0,
     );
   }
 
@@ -634,7 +656,7 @@ export class LibraryActions {
     const chosen = await this.options.pickRelated(item.libraryID);
     if (!chosen.length || this.disposed) return;
     this.tellRelation(await linkItems(item, chosen), chosen);
-    this.options.onRelationChange(entry);
+    this.options.onRelationChange?.(entry);
   }
 
   private tellRelation(

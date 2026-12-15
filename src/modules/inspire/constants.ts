@@ -308,14 +308,14 @@ export const API_FIELDS_CONTROL_NUMBER = "control_number";
  * Includes authors.record for direct recid lookup (faster author profile fetch).
  */
 export const API_FIELDS_LIST_DISPLAY =
-  "control_number,titles.title,authors.full_name,authors.ids,authors.record,author_count,publication_info,earliest_date,dois,arxiv_eprints,citation_count,citation_count_without_self_citations,document_type";
+  "control_number,titles.title,authors.full_name,authors.ids,authors.record,author_count,publication_info,earliest_date,dois,arxiv_eprints,citation_count,citation_count_without_self_citations,document_type,refereed,citeable";
 
 /**
  * Fields for reference enrichment (batch metadata fetch).
  * Includes author IDs (ids, record) for author profile lookup in References tab.
  */
 export const API_FIELDS_ENRICHMENT =
-  "control_number,citation_count,citation_count_without_self_citations,titles.title,authors.full_name,authors.ids,authors.record,author_count,publication_info,earliest_date,arxiv_eprints,dois,texkeys,document_type";
+  "control_number,citation_count,citation_count_without_self_citations,titles.title,authors.full_name,authors.ids,authors.record,author_count,publication_info,earliest_date,arxiv_eprints,dois,texkeys,document_type,refereed,citeable";
 
 /**
  * Fields for abstract tooltip fetch.

@@ -360,8 +360,6 @@ describe("abstract context menu of the References panel", () => {
     Object.assign(controller, {
       showToast: vi.fn(),
       hoverPreview: { setContextMenuOpen: vi.fn() },
-      scheduleTooltipHide: vi.fn(),
-      abstractContextMenuOpen: false,
     });
     return controller;
   }
@@ -406,11 +404,9 @@ describe("abstract context menu of the References panel", () => {
     expect(
       main.document.getElementById("zinspire-abstract-context-popup"),
     ).toBeNull();
-    expect(controller.abstractContextMenuOpen).toBe(false);
     expect(controller.hoverPreview.setContextMenuOpen).toHaveBeenLastCalledWith(
       false,
     );
-    expect(controller.scheduleTooltipHide).toHaveBeenCalled();
   });
 });
 

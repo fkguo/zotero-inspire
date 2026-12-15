@@ -16,6 +16,18 @@ import {
   ArxivBrowserView,
   navigationKey,
 } from "../src/modules/arxiv/browser/ArxivBrowserView";
+import { BrowserWorkspace } from "../src/modules/arxiv/browser/BrowserWorkspace";
+import { InspireSearchPane } from "../src/modules/arxiv/browser/InspireSearchPane";
+import { suggestAffiliations } from "../src/modules/arxiv/browser/inspireSearchAffiliation";
+import { countryInstitutions } from "../src/modules/arxiv/browser/inspireSearchCountry";
+import type {
+  fetchInspireSearchPage,
+  InspireSearchPage,
+  SearchFetchOptions,
+} from "../src/modules/inspire/panel/SearchService";
+import type { InspireCitationSummary } from "../src/modules/inspire/panel/SearchStatistics";
+import { literatureSearchHistory } from "../src/modules/inspire/searchHistory";
+import type { InspireReferenceEntry } from "../src/modules/inspire/types";
 import { PLACE_MESSAGE } from "../src/modules/arxiv/arxivHtmlPlace";
 import type { InspireRecordAnswer } from "../src/modules/arxiv/browser/browserActions";
 import {
@@ -53,6 +65,30 @@ const clipboard = vi.hoisted(() => ({
 vi.mock("../src/modules/inspire/apiUtils", async (importOriginal) => ({
   ...(await importOriginal<typeof import("../src/modules/inspire/apiUtils")>()),
   ...clipboard,
+}));
+vi.mock(
+  "../src/modules/arxiv/browser/inspireSearchAffiliation",
+  async (importOriginal) => ({
+    ...(await importOriginal<
+      typeof import("../src/modules/arxiv/browser/inspireSearchAffiliation")
+    >()),
+    resolveAffiliation: vi.fn(async () => []),
+    suggestAffiliations: vi.fn(async () => []),
+  }),
+);
+vi.mock("../src/modules/arxiv/browser/inspireSearchCountry", () => ({
+  countryInstitutions: vi.fn(),
+}));
+vi.mock("../src/modules/inspire/panel/SearchStatistics", () => ({
+  fetchInspireSearchYears: vi.fn(async () => new Map()),
+  fetchInspireSearchCitations: vi.fn(async () => ({
+    matched: 0,
+    citeable: 0,
+    total: 0,
+    hIndex: 0,
+    average: 0,
+    bins: [],
+  })),
 }));
 // The batch import's duplicate check, and the in-library marks of papers
 // cited in an HTML version: none of the papers is in the library
@@ -277,6 +313,1042 @@ const headers = (root: HTMLElement) =>
 const statusText = (root: HTMLElement) =>
   root.querySelector(".arxiv-browser__status")!.textContent ?? "";
 
+function inspireResult(recid: string, title: string): InspireReferenceEntry {
+  return {
+    id: recid,
+    recid,
+    title,
+    abstract: `Abstract for ${title}`,
+    authorText: "A. Author",
+    authors: ["A. Author"],
+    year: "1967",
+    displayText: title,
+    searchText: "",
+    inspireUrl: `https://inspirehep.net/literature/${recid}`,
+  };
+}
+
+it("switches between arXiv and INSPIRE and keeps their results and selected papers", async () => {
+  const env = environment();
+  subscribe(["hep-ph"]);
+  serveHepPh(env.site);
+  const fetchPage = vi.fn<typeof fetchInspireSearchPage>(async ({ page }) => ({
+    total: 26,
+    entries:
+      page === 1
+        ? Array.from({ length: 25 }, (_, index) =>
+            inspireResult(String(index + 3), "First result"),
+          )
+        : [
+            inspireResult(
+              "2",
+              "Older journal paper on B<sup>(*)</sup> and Z<sub>c</sub>",
+            ),
+          ],
+  }));
+  const workspace = new BrowserWorkspace(
+    env.root,
+    {
+      listing: env.service,
+      clock: env.clock,
+      webScheduler: env.scheduler,
+      readingState: env.reading,
+    },
+    { fetchPage, launch: env.launch },
+  );
+  try {
+    await env.clock.advanceBy(1000);
+    const modeButtons = [
+      ...env.root.querySelectorAll<HTMLButtonElement>(
+        ".arxiv-browser__mode-switch button",
+      ),
+    ];
+    const [arxiv, inspire] = modeButtons;
+    expect(arxiv.getAttribute("aria-pressed")).toBe("true");
+    const arxivHost = env.root.querySelector<HTMLElement>(
+      "#arxiv-browser-source-arxiv",
+    )!;
+    const inspireHost = env.root.querySelector<HTMLElement>(
+      "#arxiv-browser-source-inspire",
+    )!;
+    rows(arxivHost)[0].click();
+    const arxivDetail = arxivHost.querySelector(
+      ".arxiv-browser__detail",
+    )?.textContent;
+
+    inspire.click();
+    expect(arxivHost.hidden).toBe(true);
+    expect(inspire.getAttribute("aria-pressed")).toBe("true");
+    expect(fetchPage).not.toHaveBeenCalled();
+    const input = inspireHost.querySelector("input")!;
+    input.value = "a:Weinberg";
+    input.dispatchEvent(
+      new win.KeyboardEvent("keydown", { key: "Enter", bubbles: true }),
+    );
+    await flushPromises();
+    expect(fetchPage.mock.calls[0][0]).toMatchObject({
+      query: "a:Weinberg",
+      sort: "mostrecent",
+      page: 1,
+    });
+    expect(fetchPage).toHaveBeenCalledTimes(1);
+    expect(
+      inspireHost.querySelectorAll(".arxiv-browser__inspire-result"),
+    ).toHaveLength(25);
+    const next = [
+      ...inspireHost.querySelectorAll<HTMLButtonElement>("button"),
+    ].find((button) => button.textContent === msg("arxiv-browser-page-next"))!;
+    fetchPage.mockRejectedValueOnce(
+      new Error("INSPIRE temporarily unavailable"),
+    );
+    next.click();
+    await flushPromises();
+    expect(
+      inspireHost.querySelector(".arxiv-browser__inspire-result-title")
+        ?.textContent,
+    ).toBe("First result");
+    expect(next.disabled).toBe(false);
+    next.click();
+    await flushPromises();
+    expect(fetchPage).toHaveBeenNthCalledWith(
+      3,
+      expect.objectContaining({ page: 2 }),
+    );
+    const previous = [
+      ...inspireHost.querySelectorAll<HTMLButtonElement>("button"),
+    ].find(
+      (button) => button.textContent === msg("arxiv-browser-page-previous"),
+    )!;
+    previous.click();
+    expect(
+      inspireHost.querySelectorAll(".arxiv-browser__inspire-result"),
+    ).toHaveLength(25);
+    next.click();
+    expect(fetchPage).toHaveBeenCalledTimes(3);
+    const result = inspireHost.querySelector<HTMLButtonElement>(
+      ".arxiv-browser__inspire-result",
+    )!;
+    expect(result.querySelector("sup")?.textContent).toBe("(*)");
+    expect(result.querySelector("sub")?.textContent).toBe("c");
+    result.click();
+    const detailTitle = inspireHost.querySelector(
+      ".arxiv-browser__detail-title",
+    )!;
+    expect(detailTitle.querySelector("sup")?.textContent).toBe("(*)");
+    expect(detailTitle.querySelector("sub")?.textContent).toBe("c");
+    expect(
+      inspireHost.querySelector(".arxiv-browser__detail")?.textContent,
+    ).toContain("Abstract for Older journal paper");
+    const open = [
+      ...inspireHost.querySelectorAll<HTMLButtonElement>("button"),
+    ].find(
+      (button) => button.textContent === msg("arxiv-browser-inspire-open"),
+    )!;
+    open.click();
+    expect(env.launch).toHaveBeenCalledWith(
+      "https://inspirehep.net/literature/2",
+    );
+
+    arxiv.click();
+    expect(inspireHost.hidden).toBe(true);
+    expect(arxivHost.querySelector(".arxiv-browser__detail")?.textContent).toBe(
+      arxivDetail,
+    );
+    inspire.click();
+    expect(input.value).toBe("a:Weinberg");
+    expect(
+      inspireHost.querySelector(".arxiv-browser__detail")?.textContent,
+    ).toContain("Abstract for Older journal paper");
+    expect(fetchPage).toHaveBeenCalledTimes(3);
+  } finally {
+    workspace.dispose();
+  }
+});
+
+it("shows title-hover abstracts without accepting stale requests or leaving a popup on mode switch", async () => {
+  const { root } = environment();
+  const calls: Array<{ signal?: AbortSignal; resolve(text: string): void }> =
+    [];
+  const fetchAbstract = vi.fn(
+    (_recid: string, signal?: AbortSignal) =>
+      new Promise<string>((resolve) => calls.push({ signal, resolve })),
+  );
+  const pane = new InspireSearchPane(root, {
+    fetchAbstract,
+    fetchPage: async () => ({
+      total: 2,
+      entries: [
+        { ...inspireResult("1", "First"), abstract: undefined },
+        { ...inspireResult("2", "Second"), abstract: undefined },
+      ],
+    }),
+  });
+  try {
+    const query = root.querySelector<HTMLInputElement>(
+      ".arxiv-browser__search input",
+    )!;
+    query.value = "a f k guo";
+    query.dispatchEvent(
+      new win.KeyboardEvent("keydown", { key: "Enter", bubbles: true }),
+    );
+    await flushPromises();
+    const titles = [
+      ...root.querySelectorAll<HTMLElement>(
+        ".arxiv-browser__inspire-result-title",
+      ),
+    ];
+    for (const title of titles)
+      title.getBoundingClientRect = () => new win.DOMRect(20, 50, 110, 22);
+    const hover = (index: number) =>
+      titles[index].dispatchEvent(new win.MouseEvent("mouseenter"));
+    const tooltip = () =>
+      root.querySelector<HTMLElement>(".zinspire-abstract-tooltip");
+    vi.useFakeTimers();
+    hover(0);
+    await vi.advanceTimersByTimeAsync(310);
+    expect(tooltip()?.style.display).toBe("block");
+    hover(1);
+    expect(calls[0].signal?.aborted).toBe(true);
+    await vi.advanceTimersByTimeAsync(310);
+    calls[0].resolve("Stale abstract");
+    calls[1].resolve("Current abstract");
+    await vi.advanceTimersByTimeAsync(0);
+    expect(tooltip()?.textContent).toBe("Current abstract");
+    expect(tooltip()?.dataset.latexSource).toBe("Current abstract");
+    pane.hidePopups();
+    expect(tooltip()?.style.display).toBe("none");
+  } finally {
+    pane.dispose();
+    vi.useRealTimers();
+  }
+  expect(root.querySelector(".zinspire-abstract-tooltip")).toBeNull();
+});
+
+it("uses the INSPIRE query box and its history for Easy Search", async () => {
+  const { root } = environment();
+  const fetchPage = vi.fn<typeof fetchInspireSearchPage>(async () => ({
+    entries: [],
+    total: 0,
+  }));
+  const pane = new InspireSearchPane(root, { fetchPage });
+  try {
+    const queryInput = root.querySelector<HTMLInputElement>(
+      ".arxiv-browser__search input",
+    )!;
+    const toggle = root.querySelector<HTMLButtonElement>(
+      "[aria-controls='arxiv-browser-easy-search']",
+    )!;
+    const form = root.querySelector<HTMLFormElement>(
+      ".arxiv-browser__easy-search",
+    )!;
+    const field = <K extends HTMLInputElement | HTMLSelectElement>(
+      name: string,
+    ) => form.querySelector<K>(`[name=${name}]`)!;
+    const author = field("author");
+    const title = field("title");
+    const group = field("collaboration");
+    const year = field("year");
+    const arxiv = field("eprint");
+    const fill = form.querySelector<HTMLButtonElement>("button[type=button]")!;
+    const search = form.querySelector<HTMLButtonElement>(
+      "button[type=submit]",
+    )!;
+    expect(form.hidden).toBe(true);
+    toggle.click();
+    expect(toggle.getAttribute("aria-expanded")).toBe("true");
+
+    search.click();
+    await flushPromises();
+    expect(form.textContent).toContain("arxiv-browser-easy-empty");
+    author.value = "f k guo";
+    title.value = "Pion and nucleon";
+    group.value = "CMS";
+    year.value = "202x";
+    search.click();
+    await flushPromises();
+    expect(year.getAttribute("aria-invalid")).toBe("true");
+    year.value = "2026";
+    arxiv.value = "2612.1";
+    search.click();
+    await flushPromises();
+    expect(arxiv.getAttribute("aria-invalid")).toBe("true");
+    expect(fetchPage).not.toHaveBeenCalled();
+    arxiv.value = "https://arxiv.org/abs/2612.08934v2";
+    field("archive").value = "hep-ph";
+    field("citation").value = "recid:451647";
+    field("report").value = "SLAC-PUB-9104";
+    field("affiliation").value = "ITP, Beijing";
+    field("keywords").value = "pion";
+    field("dateMode").value = "after";
+    field("published").value = "yes";
+    field("topcite").value = "100";
+    field("journal").value = "Phys.Rev.";
+    field("volumePage").value = "D66, 085002";
+
+    const query =
+      'a f k guo and t:Pion and t:nucleon and r SLAC-PUB-9104 and cn CMS and k pion and primarch:hep-ph and eprint:2612.08934 and topcite:100+ and j:"Phys.Rev.,D66,085002" and collection:published and date > 2026-12-31 and aff ITP, Beijing and refersto:recid:451647';
+    fill.click();
+    await flushPromises();
+    expect(form.hidden).toBe(true);
+    expect(queryInput.value).toBe(query);
+    expect(root.ownerDocument.activeElement).toBe(queryInput);
+    expect(fetchPage).not.toHaveBeenCalled();
+    expect(literatureSearchHistory.read()).toEqual([]);
+
+    queryInput.value = `${query} and tc:p`;
+    queryInput.dispatchEvent(
+      new win.KeyboardEvent("keydown", { key: "Enter", bubbles: true }),
+    );
+    expect(fetchPage).toHaveBeenNthCalledWith(
+      1,
+      expect.objectContaining({ query: queryInput.value, sort: "mostrecent" }),
+    );
+    toggle.click();
+    search.click();
+    await flushPromises();
+    expect(queryInput.value).toBe(query);
+    expect(fetchPage).toHaveBeenNthCalledWith(
+      2,
+      expect.objectContaining({ query, sort: "mostrecent" }),
+    );
+    expect(literatureSearchHistory.read().map((item) => item.query)).toEqual([
+      query,
+      `${query} and tc:p`,
+    ]);
+    toggle.click();
+    form.querySelector<HTMLButtonElement>("button[type=reset]")!.click();
+    expect(
+      [...form.querySelectorAll("input, select")].every(
+        (input) => (input as HTMLInputElement | HTMLSelectElement).value === "",
+      ),
+    ).toBe(true);
+  } finally {
+    pane.dispose();
+  }
+});
+
+it("shows institution candidates and applies the chosen record by mouse or keyboard", async () => {
+  const { root } = environment();
+  const fetchPage = vi.fn<typeof fetchInspireSearchPage>(async () => ({
+    entries: [],
+    total: 0,
+  }));
+  vi.mocked(suggestAffiliations).mockResolvedValue([
+    {
+      id: 903123,
+      name: "Institute of High Energy Physics",
+      label: "CAS, IHEP, Beijing",
+      location: "Beijing, China",
+    },
+    {
+      id: 903194,
+      name: "Institute of High Energy Physics",
+      label: "IHEP, Serpukhov",
+      location: "Serpukhov, Russian Federation",
+    },
+  ]);
+  const pane = new InspireSearchPane(root, { fetchPage });
+  vi.useFakeTimers();
+  try {
+    const form = root.querySelector<HTMLFormElement>(
+      "#arxiv-browser-easy-search",
+    )!;
+    const toggle = root.querySelector<HTMLButtonElement>(
+      "[aria-controls=arxiv-browser-easy-search]",
+    )!;
+    const affiliation =
+      form.querySelector<HTMLInputElement>("[name=affiliation]")!;
+    const press = (key: string) =>
+      affiliation.dispatchEvent(
+        new win.KeyboardEvent("keydown", {
+          key,
+          bubbles: true,
+          cancelable: true,
+        }),
+      );
+    const type = async () => {
+      affiliation.focus();
+      affiliation.value = "IHEP";
+      affiliation.dispatchEvent(new win.Event("input", { bubbles: true }));
+      await vi.advanceTimersByTimeAsync(250);
+    };
+    toggle.click();
+    expect(toggle.getAttribute("aria-expanded")).toBe("true");
+    await type();
+    const options = form.querySelectorAll<HTMLElement>("[role=option]");
+    expect(options).toHaveLength(2);
+    expect(options[0].textContent).toContain("Beijing");
+    expect(options[1].textContent).toContain("Serpukhov");
+    press("ArrowDown");
+    press("ArrowDown");
+    press("Enter");
+    expect(affiliation.value).toBe("IHEP, Serpukhov");
+    expect(fetchPage).not.toHaveBeenCalled();
+    await type();
+    form.querySelector<HTMLElement>("[role=option]")!.click();
+    expect(affiliation.value).toBe("CAS, IHEP, Beijing");
+    form.querySelector<HTMLButtonElement>("button[type=submit]")!.click();
+    await vi.advanceTimersByTimeAsync(0);
+    expect(fetchPage).toHaveBeenCalledWith(
+      expect.objectContaining({
+        query: "authors.affiliations.record.$ref:903123",
+      }),
+    );
+    expect(toggle.getAttribute("aria-expanded")).toBe("false");
+  } finally {
+    pane.dispose();
+    vi.mocked(suggestAffiliations).mockReset().mockResolvedValue([]);
+    vi.useRealTimers();
+  }
+});
+
+it("formats and alphabetizes the whole journal menu and accepts an INSPIRE abbreviation", async () => {
+  const { root } = environment();
+  const pane = new InspireSearchPane(root);
+  try {
+    const toggle = root.querySelector<HTMLButtonElement>(
+      "[aria-controls='arxiv-browser-easy-search']",
+    )!;
+    const journal = root.querySelector<HTMLSelectElement>(
+      "select[name=journal]",
+    )!;
+    const custom = root.querySelector<HTMLInputElement>(
+      "input[name=customJournal]",
+    )!;
+    const volume = root.querySelector<HTMLInputElement>(
+      "input[name=volumePage]",
+    )!;
+    const fill = root.querySelector<HTMLButtonElement>(
+      "form button[type=button]",
+    )!;
+    const query = root.querySelector<HTMLInputElement>(
+      ".arxiv-browser__search input",
+    )!;
+    toggle.click();
+    const [anyJournal, otherJournal, ...presets] = [...journal.options];
+    expect([anyJournal.value, otherJournal.value]).toEqual(["", "__custom__"]);
+    expect(presets.map(({ value }) => value)).toEqual(
+      expect.arrayContaining([
+        "Nature",
+        "Nature Physics",
+        "Nature Communications",
+        "Phys.Rev.",
+      ]),
+    );
+    const names = presets.map(({ textContent }) => textContent ?? "");
+    const uppercaseWords = new Set(
+      names.flatMap((name) => name.match(/\b[A-Z]{2,}\b/g) ?? []),
+    );
+    expect(uppercaseWords).toEqual(
+      new Set(["IEEE", "JCAP", "JETP", "JHEP", "PTEP"]),
+    );
+    expect(
+      presets.find(({ value }) => value === "ACTA PHYS. AUSTR.")?.textContent,
+    ).toBe("Acta Phys. Austr.");
+    expect(
+      presets.find(({ value }) => value === "IEEE TRANS. NUCL. SCI.")
+        ?.textContent,
+    ).toBe("IEEE Trans. Nucl. Sci.");
+    const alphabetized = names.slice().sort((left, right) =>
+      left.localeCompare(right, "en", {
+        sensitivity: "base",
+        ignorePunctuation: true,
+      }),
+    );
+    expect(names).toEqual(alphabetized);
+    expect(custom.disabled).toBe(true);
+    journal.value = "ACTA PHYS. AUSTR.";
+    fill.click();
+    await flushPromises();
+    expect(query.value).toBe('j:"ACTA PHYS. AUSTR."');
+    toggle.click();
+    journal.value = "__custom__";
+    journal.dispatchEvent(new win.Event("change", { bubbles: true }));
+    expect(custom.disabled).toBe(false);
+    fill.click();
+    expect(custom.getAttribute("aria-invalid")).toBe("true");
+    expect(root.ownerDocument.activeElement).toBe(custom);
+    custom.value = "Eur.Phys.J.A";
+    volume.value = "62, 235";
+    fill.click();
+    await flushPromises();
+    expect(query.value).toBe('j:"Eur.Phys.J.A,62,235"');
+    toggle.click();
+    root.querySelector<HTMLButtonElement>("form button[type=reset]")!.click();
+    expect(journal.value).toBe("");
+    expect(custom.value).toBe("");
+    expect(custom.disabled).toBe(true);
+    expect(custom.closest("label")?.hidden).toBe(true);
+  } finally {
+    pane.dispose();
+  }
+});
+
+it("paginates country matches in server order across multiple INSPIRE pages", async () => {
+  const { root } = environment();
+  const ids = new Set(["900121"]);
+  vi.mocked(countryInstitutions).mockResolvedValueOnce(ids);
+  const fetchEntries = vi.fn(async ({ onProgress }: SearchFetchOptions) => {
+    const first = inspireResult("1-0", "Paper 1-0");
+    onProgress?.([first], 300, 250);
+    const entries = [
+      first,
+      ...Array.from({ length: 25 }, (_, index) =>
+        inspireResult(`2-${index}`, `Paper 2-${index}`),
+      ),
+      inspireResult("3-0", "Paper 3-0"),
+    ];
+    onProgress?.(entries, 300, 300);
+    return entries;
+  });
+  const pane = new InspireSearchPane(root, { fetchEntries });
+  try {
+    root
+      .querySelector<HTMLButtonElement>(
+        "[aria-controls='arxiv-browser-easy-search']",
+      )!
+      .click();
+    root.querySelector<HTMLInputElement>("input[name=country]")!.value = "CN";
+    root.querySelector<HTMLButtonElement>("form button[type=submit]")!.click();
+    await flushPromises();
+    const clickToolbar = (label: string) =>
+      [
+        ...root.querySelectorAll<HTMLButtonElement>(
+          ".arxiv-browser__inspire-results-tools button",
+        ),
+      ]
+        .find((element) => element.textContent === msg(label))!
+        .click();
+    const listed = () =>
+      [...root.querySelectorAll(".arxiv-browser__inspire-result-title")].map(
+        (node) => node.textContent,
+      );
+    expect(listed()).toHaveLength(25);
+    expect(listed()[0]).toBe("Paper 1-0");
+    expect(listed()[24]).toBe("Paper 2-23");
+    expect(fetchEntries.mock.calls[0][0]).toMatchObject({
+      query: "*",
+      sort: "mostrecent",
+      filters: { institutionIds: ids, rpp: false },
+    });
+    clickToolbar("arxiv-browser-page-next");
+    await flushPromises();
+    expect(listed()).toEqual(["Paper 2-24", "Paper 3-0"]);
+    clickToolbar("arxiv-browser-page-previous");
+    await flushPromises();
+    expect(listed()).toHaveLength(25);
+    expect(fetchEntries).toHaveBeenCalledTimes(1);
+  } finally {
+    pane.dispose();
+  }
+});
+
+it("marks a background arXiv listing read only when its mode is shown", async () => {
+  const env = environment();
+  const subscription = subscribe(["hep-ph"]);
+  serveHepPh(env.site);
+  const workspace = new BrowserWorkspace(env.root, {
+    listing: env.service,
+    clock: env.clock,
+    webScheduler: env.scheduler,
+    readingState: env.reading,
+  });
+  try {
+    const [arxiv, inspire] = env.root.querySelectorAll<HTMLButtonElement>(
+      ".arxiv-browser__mode-switch button",
+    );
+    inspire.click();
+    await env.clock.advanceBy(1000);
+    expect(rows(env.root).length).toBeGreaterThan(0);
+    expect(env.reading.isRead(subscription.id, "2026-09-25")).toBe(false);
+    arxiv.click();
+    expect(env.reading.isRead(subscription.id, "2026-09-25")).toBe(true);
+  } finally {
+    workspace.dispose();
+  }
+});
+
+it("updates both INSPIRE charts and rows with cross-page text and quick filters", async () => {
+  const { root } = environment();
+  const entries = Array.from({ length: 27 }, (_, index) => ({
+    ...inspireResult(
+      String(index + 1),
+      index === 26 ? "Sigma term" : `Paper ${index}`,
+    ),
+    year: index === 26 ? "2026" : "2025",
+    citationCount: index === 26 ? 100 : 2,
+    citationCountWithoutSelf: index === 26 ? 90 : 1,
+    refereed: index === 0 || index === 26,
+    citeable: true,
+    publicationInfo:
+      index === 0 || index === 13 || index === 26
+        ? { journal_title: "Test journal" }
+        : undefined,
+  }));
+  const ordered = (sort: string) =>
+    sort === "mostcited" ? [entries[26], ...entries.slice(0, 26)] : entries;
+  const fetchEntries = vi.fn(async ({ sort }: SearchFetchOptions) =>
+    ordered(sort),
+  );
+  const fetchPage = vi.fn<typeof fetchInspireSearchPage>(async ({ sort }) => ({
+    entries: ordered(sort).slice(0, 25),
+    total: entries.length,
+  }));
+  const fetchYears = vi.fn(
+    async () =>
+      new Map([
+        [2025, 26],
+        [2026, 1],
+      ]),
+  );
+  const fetchCitations = vi.fn(
+    async (): Promise<InspireCitationSummary> => ({
+      matched: 27,
+      citeable: 27,
+      total: 152,
+      hIndex: 2,
+      average: 152 / 27,
+      bins: [{ key: "100-249", label: "100-249", count: 1, range: [100, 249] }],
+    }),
+  );
+  const pane = new InspireSearchPane(root, {
+    fetchEntries,
+    fetchPage,
+    fetchYears,
+    fetchCitations,
+  });
+  try {
+    const query = root.querySelector<HTMLInputElement>(
+      ".arxiv-browser__search input",
+    )!;
+    query.value = "a f k guo";
+    query.dispatchEvent(
+      new win.KeyboardEvent("keydown", { key: "Enter", bubbles: true }),
+    );
+    await flushPromises();
+    const byLabel = (label: string) =>
+      [...root.querySelectorAll<HTMLButtonElement>("button")].find(
+        (button) => button.textContent === msg(label),
+      )!;
+    const rowTitles = () =>
+      [...root.querySelectorAll(".arxiv-browser__inspire-result-title")].map(
+        (row) => row.textContent,
+      );
+    const stats = () =>
+      root.querySelector(".arxiv-browser__inspire-stats")?.textContent;
+    expect(rowTitles()).toHaveLength(25);
+    expect(stats()).toContain('"papers":27');
+    expect(stats()).toContain('"citations":152');
+    expect(root.querySelector('[data-key="2026"] rect')).not.toBeNull();
+    expect(fetchEntries).not.toHaveBeenCalled();
+    const published = [
+      ...root.querySelectorAll<HTMLInputElement>("input[type=checkbox]"),
+    ].find(
+      (input) =>
+        input.parentElement?.textContent ===
+        msg("references-panel-chart-published-only"),
+    )!;
+    published.click();
+    await flushPromises();
+    expect(rowTitles()).toEqual(["Paper 0", "Sigma term"]);
+    expect(stats()).toContain('"papers":2');
+    expect(stats()).toContain('"citations":102');
+
+    vi.useFakeTimers();
+    const filter = root.querySelector<HTMLInputElement>(
+      ".arxiv-browser__filter input",
+    )!;
+    filter.value = "sigma term";
+    filter.dispatchEvent(new win.Event("input"));
+    await vi.advanceTimersByTimeAsync(250);
+    expect(rowTitles()).toEqual(["Sigma term"]);
+    expect(stats()).toContain('"papers":1');
+    expect(stats()).toContain('"citations":100');
+    expect(root.querySelector('[data-key="2025"] rect')).toBeNull();
+    expect(root.querySelector('[data-key="2026"] rect')).not.toBeNull();
+    byLabel("references-panel-chart-by-citation").click();
+    await vi.advanceTimersByTimeAsync(0);
+    expect(
+      root.querySelector('[data-key="100-249"] rect title')?.textContent,
+    ).toContain("1 paper");
+    expect(fetchEntries).toHaveBeenCalledTimes(2);
+    byLabel("references-panel-chart-clear-filter").click();
+    expect(rowTitles()).toHaveLength(25);
+    expect(rowTitles()[0]).toBe("Sigma term");
+    expect(stats()).toContain('"papers":27');
+
+    root
+      .querySelector('[data-key="100-249"] rect')!
+      .dispatchEvent(new win.MouseEvent("click", { bubbles: true }));
+    expect(rowTitles()).toEqual(["Sigma term"]);
+    expect(stats()).toContain('"papers":27');
+    expect(fetchEntries).toHaveBeenCalledTimes(2);
+    expect(fetchPage).toHaveBeenCalledTimes(2);
+  } finally {
+    pane.dispose();
+    vi.useRealTimers();
+  }
+});
+
+it("returns to the original INSPIRE page when a pending cross-page filter is cleared", async () => {
+  const { root } = environment();
+  let finish: (entries: InspireReferenceEntry[]) => void = () => {};
+  const fetchEntries = vi.fn(
+    (_options: SearchFetchOptions) =>
+      new Promise<InspireReferenceEntry[]>((resolve) => {
+        finish = resolve;
+      }),
+  );
+  const fetchPage = vi.fn<typeof fetchInspireSearchPage>(async ({ page }) => ({
+    entries: [inspireResult(String(page), `Paper ${page}`)],
+    total: 50,
+  }));
+  const pane = new InspireSearchPane(root, { fetchEntries, fetchPage });
+  try {
+    const byLabel = (label: string) =>
+      [...root.querySelectorAll<HTMLButtonElement>("button")].find(
+        (button) => button.textContent === msg(label),
+      )!;
+    const title = () =>
+      root.querySelector(".arxiv-browser__inspire-result-title")?.textContent;
+    const query = root.querySelector<HTMLInputElement>(
+      ".arxiv-browser__search input",
+    )!;
+    query.value = "a f k guo";
+    query.dispatchEvent(
+      new win.KeyboardEvent("keydown", { key: "Enter", bubbles: true }),
+    );
+    await flushPromises();
+    byLabel("arxiv-browser-page-next").click();
+    await flushPromises();
+    expect(title()).toBe("Paper 2");
+
+    vi.useFakeTimers();
+    const filter = root.querySelector<HTMLInputElement>(
+      ".arxiv-browser__filter input",
+    )!;
+    filter.value = "filtered paper";
+    filter.dispatchEvent(new win.Event("input"));
+    await vi.advanceTimersByTimeAsync(250);
+    expect(fetchEntries).toHaveBeenCalledTimes(1);
+    expect(title()).toBeUndefined();
+    byLabel("references-panel-chart-clear-filter").click();
+    expect(fetchEntries.mock.calls[0][0].signal?.aborted).toBe(true);
+    expect(title()).toBe("Paper 2");
+    finish([inspireResult("42", "Filtered paper")]);
+    await vi.advanceTimersByTimeAsync(0);
+    expect(title()).toBe("Paper 2");
+    expect(fetchPage).toHaveBeenCalledTimes(2);
+  } finally {
+    pane.dispose();
+    vi.useRealTimers();
+  }
+});
+
+it("restores the second search page and focused paper after following an author", async () => {
+  const { root, launch } = environment();
+  const fetchPage = vi.fn<typeof fetchInspireSearchPage>(
+    async ({ query, page }) => ({
+      entries: [inspireResult(String(page), `${query} page ${page}`)],
+      total: 50,
+    }),
+  );
+  const pane = new InspireSearchPane(root, { fetchPage, launch });
+  try {
+    const field = root.querySelector<HTMLInputElement>(
+      ".arxiv-browser__search input",
+    )!;
+    const key = (element: Element, key: string) =>
+      element.dispatchEvent(
+        new win.KeyboardEvent("keydown", {
+          key,
+          bubbles: true,
+          cancelable: true,
+        }),
+      );
+    const control = (label: string) =>
+      [...root.querySelectorAll("button")].find(
+        (button) => button.textContent === label,
+      )!;
+    const row = () =>
+      root.querySelector<HTMLElement>(".arxiv-browser__inspire-result")!;
+    const title = () =>
+      root.querySelector(".arxiv-browser__detail-title")?.textContent;
+    field.value = "a f k guo";
+    key(field, "Enter");
+    await flushPromises();
+    control(msg("arxiv-browser-page-next")).click();
+    await flushPromises();
+    key(row(), "Home");
+    expect(title()).toBe("a f k guo page 2");
+    (
+      row().querySelector(".zinspire-ref-entry__title-link") as HTMLElement
+    ).click();
+    expect(launch).toHaveBeenCalledWith("https://inspirehep.net/literature/2");
+
+    const list = row().parentElement!;
+    list.scrollTop = 117;
+    (
+      root.querySelector(".arxiv-browser__detail-authors a") as HTMLElement
+    ).click();
+    await flushPromises();
+    const drilldown = field.value;
+    expect(drilldown).toMatch(/^author:/);
+    control("←").click();
+    await flushPromises();
+    expect(field.value).toBe("a f k guo");
+    expect(title()).toBe("a f k guo page 2");
+    expect(list.scrollTop).toBe(117);
+    control("→").click();
+    await flushPromises();
+    expect(field.value).toBe(drilldown);
+    field.value = " ";
+    key(field, "Enter");
+    expect(row().textContent).toContain(drilldown);
+
+    key(field, "ArrowDown");
+    const history = root.querySelector(".arxiv-browser__search-history-menu")!;
+    expect(history.textContent).toContain("a f k guo");
+    const trigger = root.querySelector<HTMLButtonElement>(
+      ".arxiv-browser__search-history > button",
+    )!;
+    expect(trigger.getAttribute("aria-expanded")).toBe("true");
+    history.dispatchEvent(new win.MouseEvent("click", { bubbles: true }));
+    expect(trigger.getAttribute("aria-expanded")).toBe("true");
+    const outside = vi.fn();
+    list.addEventListener("click", outside, { once: true });
+    list.dispatchEvent(new win.MouseEvent("click", { bubbles: true }));
+    expect(outside).toHaveBeenCalledOnce();
+    expect(trigger.getAttribute("aria-expanded")).toBe("false");
+    trigger.click();
+    expect(trigger.getAttribute("aria-expanded")).toBe("true");
+    const replay = [...history.querySelectorAll("button")].find(
+      (button) => button.textContent === "a f k guo",
+    )!;
+    replay.click();
+    await flushPromises();
+    expect(row().textContent).toContain("a f k guo page 1");
+  } finally {
+    pane.dispose();
+  }
+});
+
+it("renders a server page before whole-query statistics and keeps the same stats on page two", async () => {
+  const { root } = environment();
+  let finish: (response: InspireCitationSummary) => void = () => {};
+  const base = {
+    matched: 298,
+    citeable: 291,
+    total: 19331,
+    hIndex: 69,
+    average: 66.4,
+    bins: [],
+  };
+  const fetchCitations = vi.fn((_query: string, excludeSelf: boolean) =>
+    excludeSelf
+      ? Promise.resolve({ ...base, total: 12200 })
+      : new Promise<InspireCitationSummary>((resolve) => {
+          finish = resolve;
+        }),
+  );
+  const fetchYears = vi.fn(
+    async () =>
+      new Map([
+        [2025, 273],
+        [2026, 25],
+      ]),
+  );
+  const fetchPage = vi.fn<typeof fetchInspireSearchPage>(async ({ page }) => ({
+    entries: [inspireResult(String(page), `Paper ${page}`)],
+    total: 298,
+  }));
+  const pane = new InspireSearchPane(root, {
+    fetchPage,
+    fetchYears,
+    fetchCitations,
+  });
+  try {
+    const query = root.querySelector<HTMLInputElement>(
+      ".arxiv-browser__search input",
+    )!;
+    const stats = () =>
+      root.querySelector(".arxiv-browser__inspire-stats")?.textContent;
+    const title = () =>
+      root.querySelector(".arxiv-browser__inspire-result-title")?.textContent;
+    query.value = "a f k guo";
+    query.dispatchEvent(
+      new win.KeyboardEvent("keydown", { key: "Enter", bubbles: true }),
+    );
+    await flushPromises();
+    expect(title()).toBe("Paper 1");
+    expect(stats()).toContain("arxiv-browser-inspire-stats-loading");
+    expect(stats()).toContain('"papers":298');
+    expect(root.querySelector('[data-key="2025"] rect')).not.toBeNull();
+    finish(base);
+    await flushPromises();
+    expect(stats()).toContain('"citations":19331');
+    expect(stats()).toContain('"papers":291');
+    [...root.querySelectorAll<HTMLButtonElement>("button")]
+      .find((button) => button.textContent === msg("arxiv-browser-page-next"))!
+      .click();
+    await flushPromises();
+    expect(title()).toBe("Paper 2");
+    expect(stats()).toContain('"citations":19331');
+    expect(fetchCitations).toHaveBeenCalledTimes(1);
+    expect(fetchYears).toHaveBeenCalledTimes(1);
+    const self = [
+      ...root.querySelectorAll<HTMLInputElement>("input[type=checkbox]"),
+    ].find((input) => input.parentElement?.textContent?.includes("selfcite"))!;
+    self.click();
+    await flushPromises();
+    expect(stats()).toContain('"citations":12200');
+    [...root.querySelectorAll<HTMLButtonElement>("button")]
+      .find(
+        (button) =>
+          button.textContent === msg("references-panel-chart-clear-filter"),
+      )!
+      .click();
+    expect(self.checked).toBe(true);
+    expect(stats()).toContain('"citations":12200');
+    self.click();
+    expect(stats()).toContain('"citations":19331');
+    expect(fetchCitations).toHaveBeenCalledTimes(2);
+  } finally {
+    pane.dispose();
+  }
+});
+
+it("syncs chart buttons with server sorting and reorders all pages without self-citations", async () => {
+  const { root } = environment();
+  const recent = Array.from({ length: 26 }, (_, index) => ({
+    ...inspireResult(String(index + 1), `Paper ${index + 1}`),
+    citationCount: index + 20,
+    citationCountWithoutSelf: index === 0 ? 20 : 0,
+  }));
+  const cited = [...recent].reverse();
+  const fetchPage = vi.fn<typeof fetchInspireSearchPage>(
+    async ({ sort, page }) => ({
+      entries: (sort === "mostcited" ? cited : recent).slice(
+        (page - 1) * 25,
+        page * 25,
+      ),
+      total: recent.length,
+    }),
+  );
+  const fetchEntries = vi.fn(async (_options: SearchFetchOptions) => cited);
+  const pane = new InspireSearchPane(root, { fetchPage, fetchEntries });
+  try {
+    const input = root.querySelector<HTMLInputElement>(
+      ".arxiv-browser__search input",
+    )!;
+    const sort = root.querySelector<HTMLSelectElement>(
+      ".arxiv-browser__inspire-toolbar select",
+    )!;
+    const byLabel = (key: string) =>
+      [...root.querySelectorAll("button")].find(
+        (button) => button.textContent === msg(key),
+      )!;
+    const first = () =>
+      root.querySelector(".arxiv-browser__inspire-result-title")?.textContent;
+    input.value = "a f k guo";
+    input.dispatchEvent(
+      new win.KeyboardEvent("keydown", { key: "Enter", bubbles: true }),
+    );
+    await flushPromises();
+    expect(first()).toBe("Paper 1");
+
+    const byCitations = byLabel("references-panel-chart-by-citation");
+    byCitations.click();
+    await flushPromises();
+    expect(sort.value).toBe("mostcited");
+    expect(byCitations.getAttribute("aria-pressed")).toBe("true");
+    expect(first()).toBe("Paper 26");
+    expect(fetchEntries).not.toHaveBeenCalled();
+    byLabel("arxiv-browser-page-next").click();
+    await flushPromises();
+    expect(fetchPage).toHaveBeenLastCalledWith(
+      expect.objectContaining({ sort: "mostcited", page: 2 }),
+    );
+    expect(first()).toBe("Paper 1");
+
+    const self = [
+      ...root.querySelectorAll<HTMLInputElement>("input[type=checkbox]"),
+    ].find(
+      (control) =>
+        control.parentElement?.textContent ===
+        msg("references-panel-chart-selfcite-filter"),
+    )!;
+    self.click();
+    await flushPromises();
+    expect(fetchEntries).toHaveBeenCalledOnce();
+    expect(first()).toBe("Paper 1");
+    const list = root.querySelectorAll(".arxiv-browser__inspire-result-title");
+    expect(list[1].textContent).toBe("Paper 26");
+
+    byLabel("references-panel-chart-by-year").click();
+    await flushPromises();
+    expect(sort.value).toBe("mostrecent");
+    expect(fetchPage).toHaveBeenLastCalledWith(
+      expect.objectContaining({ sort: "mostrecent", page: 1 }),
+    );
+    expect(first()).toBe("Paper 1");
+    expect(fetchEntries).toHaveBeenCalledOnce();
+    sort.value = "mostcited";
+    sort.dispatchEvent(new win.Event("change"));
+    await flushPromises();
+    expect(byCitations.getAttribute("aria-pressed")).toBe("true");
+  } finally {
+    pane.dispose();
+  }
+});
+
+it("resorts the submitted INSPIRE query while loading and discards its older reply", async () => {
+  const env = environment();
+  const pending: Array<{
+    resolve: (page: InspireSearchPage) => void;
+    signal?: AbortSignal;
+  }> = [];
+  const fetchPage = vi.fn<typeof fetchInspireSearchPage>(
+    ({ signal }) =>
+      new Promise<InspireSearchPage>((resolve) =>
+        pending.push({ resolve, signal }),
+      ),
+  );
+  const pane = new InspireSearchPane(env.root, { fetchPage });
+  try {
+    const field = env.root.querySelector("input")!;
+    field.value = "a:Weinberg";
+    field.dispatchEvent(
+      new win.KeyboardEvent("keydown", { key: "Enter", bubbles: true }),
+    );
+    field.value = "draft query";
+    const sort = env.root.querySelector("select")!;
+    sort.value = "mostcited";
+    sort.dispatchEvent(new win.Event("change"));
+    expect(pending[0].signal?.aborted).toBe(true);
+    expect(fetchPage.mock.calls[1][0]).toMatchObject({
+      query: "a:Weinberg",
+      sort: "mostcited",
+    });
+    pending[1].resolve({
+      entries: [inspireResult("1", "Sorted result")],
+      total: 1,
+    });
+    await flushPromises();
+    pending[0].resolve({
+      entries: [inspireResult("2", "Stale result")],
+      total: 1,
+    });
+    await flushPromises();
+    expect(
+      env.root.querySelector(".arxiv-browser__inspire-result-title")
+        ?.textContent,
+    ).toBe("Sorted result");
+  } finally {
+    pane.dispose();
+  }
+});
+
 it("opens and drags the notes and tags editor, then saves to the selected library copy", async () => {
   const env = environment();
   const id = "2609.09000";
@@ -332,30 +1404,35 @@ it("opens and drags the notes and tags editor, then saves to the selected librar
     expect(dialog?.open).toBe(true);
     expect(copies).toHaveBeenCalledWith([1, 2], id);
     const title = dialog!.querySelector("h2")!;
-    title.setPointerCapture = vi.fn();
     dialog!.getBoundingClientRect = () => new win.DOMRect(100, 120, 400, 240);
-    const pointer = (type: string, clientX: number, clientY: number) =>
-      title.dispatchEvent(
-        Object.assign(
-          new win.MouseEvent(type, {
-            clientX,
-            clientY,
-            button: 0,
-            bubbles: true,
-            cancelable: true,
-          }),
-          { pointerId: 1 },
-        ),
+    const mouse = (
+      target: EventTarget,
+      type: string,
+      clientX: number,
+      clientY: number,
+    ) =>
+      target.dispatchEvent(
+        new win.MouseEvent(type, {
+          clientX,
+          clientY,
+          button: 0,
+          bubbles: true,
+          cancelable: true,
+        }),
       );
-    pointer("pointerdown", 120, 130);
-    pointer("pointermove", 200, 180);
+    // The pointer can leave the header and the dialog during the drag.
+    mouse(title, "mousedown", 120, 130);
+    mouse(win.document.body, "mousemove", 200, 180);
     expect(dialog!.style.left).toBe("180px");
     expect(dialog!.style.top).toBe("170px");
-    pointer("pointermove", -100, 2000);
+    mouse(win.document.body, "mousemove", -100, 2000);
     expect(dialog!.style.left).toBe("0px");
     expect(dialog!.style.top).toBe(`${win.innerHeight - 240}px`);
-    pointer("pointerup", 200, 180);
-    pointer("pointermove", 200, 180);
+    mouse(win.document.body, "mouseup", 200, 180);
+    mouse(win.document.body, "mousemove", 200, 180);
+    expect(dialog!.style.left).toBe("0px");
+    mouse(dialog!.querySelector("textarea")!, "mousedown", 500, 300);
+    mouse(win.document.body, "mousemove", 600, 400);
     expect(dialog!.style.left).toBe("0px");
     dialog!.querySelector("select")!.value = "2";
     dialog!.querySelector("textarea")!.value = "Check the subtraction";
@@ -5061,7 +6138,7 @@ describe("arXiv browser: quick filters and the filter history", () => {
         "references-panel-quick-filter-local-items",
         "references-panel-quick-filter-online-items",
         "references-panel-chart-author-filter",
-        "references-panel-quick-filter-published",
+        "arxiv-browser-quick-filter-journal",
         "references-panel-quick-filter-preprint",
       ].map((key) => msg(key)),
     );
@@ -5085,7 +6162,7 @@ describe("arXiv browser: quick filters and the filter history", () => {
     const badge = root.querySelector(".zinspire-quick-filter-badge")!;
     expect((badge as HTMLElement).hidden).toBe(true);
 
-    toggle(root, "references-panel-quick-filter-published");
+    toggle(root, "arxiv-browser-quick-filter-journal");
     expect(shownIds(view)).toEqual(published);
     expect(badge.textContent).toBe("1");
     expect(root.querySelector(".arxiv-browser__day-count")!.textContent).toBe(
@@ -5094,9 +6171,7 @@ describe("arXiv browser: quick filters and the filter history", () => {
 
     // arXiv only excludes published
     toggle(root, "references-panel-quick-filter-preprint");
-    expect(box(root, "references-panel-quick-filter-published").checked).toBe(
-      false,
-    );
+    expect(box(root, "arxiv-browser-quick-filter-journal").checked).toBe(false);
     expect(view.listPane.entries).toHaveLength(63);
     expect(badge.textContent).toBe("1");
 
@@ -5618,7 +6693,7 @@ describe("arXiv browser: searching arXiv", () => {
       .find(
         (label) =>
           label.querySelector(".zinspire-quick-filter-item-label")!
-            .textContent === msg("references-panel-quick-filter-published"),
+            .textContent === msg("arxiv-browser-quick-filter-journal"),
       )!
       .querySelector("input")!;
     published.checked = true;

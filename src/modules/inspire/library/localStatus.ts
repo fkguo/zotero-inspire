@@ -17,11 +17,14 @@ import {
   LibraryIndexError,
   libraryLookup,
   type LibraryHit,
+  type LibraryLookup,
 } from "./arxivIndex";
 
 /** A paper whose marks are shown: a list entry or a citation graph node */
 export interface LocalPaper {
   recid?: string;
+  doi?: string;
+  arxivDetails?: InspireReferenceEntry["arxivDetails"];
   /** The first of localItemIDs: the item a click selects */
   localItemID?: number;
   /**
@@ -46,7 +49,7 @@ export interface LocalPaper {
  */
 export function loadedItem(itemID: number): Zotero.Item | null {
   try {
-    return (Zotero.Items.get(itemID) as Zotero.Item | false) || null;
+    return (Zotero.Items?.get(itemID) as Zotero.Item | false) || null;
   } catch (err) {
     if ((err as { name?: string } | null)?.name === "UnloadedDataException") {
       return null;
@@ -62,8 +65,7 @@ const refreshOf = new WeakMap<object, number>();
 const refreshesUnderWay = new Map<number, Promise<void>>();
 
 /**
- * Recompute which papers are in the library, by their INSPIRE recid (the
- * lookup the References panel and the citation graph make), in every
+ * Recompute which papers are in the library by recid, arXiv ID or DOI, in every
  * library, items in the trash left out. The new marks of all papers are
  * computed first, then written at once. A paper that a later refresh took
  * over keeps that refresh's marks, whichever finishes first; this one
@@ -87,11 +89,12 @@ export async function refreshLocalState<T extends LocalPaper>(
     try {
       const lookup = await libraryLookup();
       marks = papers.map((paper) => {
-        const hits = paper.recid ? lookup.byRecid(paper.recid) : [];
+        const hits = paperHits(lookup, paper);
         return hits.length
           ? {
               localItemID: hits[0].itemID,
               localItemIDs: hits.map((hit) => hit.itemID),
+              localFoundBy: hits[0].by[0] === "arxiv" ? "arxiv" : undefined,
             }
           : {};
       });
@@ -195,10 +198,32 @@ export function duplicateInfo(
 }
 
 /** The canonical arXiv identifier of a list entry's paper, if it has one */
-export function entryArxivId(entry: InspireReferenceEntry): string | undefined {
+export function entryArxivId(
+  entry: Pick<LocalPaper, "arxivDetails">,
+): string | undefined {
   const details = entry.arxivDetails;
   const id = typeof details === "string" ? details : details?.id;
   return parseArxivId(id)?.id;
+}
+
+/** Use secondary identifiers only when they do not conflict with the record. */
+function paperHits(lookup: LibraryLookup, paper: LocalPaper): DuplicateHit[] {
+  const arxivId = entryArxivId(paper);
+  const found: [DuplicateMatch, LibraryHit[]][] = [
+    ["recid", paper.recid ? lookup.byRecid(paper.recid) : []],
+    ["arxiv", arxivId ? lookup.byArxiv(arxivId) : []],
+    ["doi", paper.doi ? lookup.byDOI(paper.doi) : []],
+  ];
+  return mergeHits(
+    found.flatMap(([kind, hits]) =>
+      hits
+        .filter((hit) => {
+          const recid = paper.recid && lookup.recidOf?.(hit.itemID);
+          return !recid || paper.recid === recid;
+        })
+        .map((hit) => ({ ...hit, by: [kind] })),
+    ),
+  );
 }
 
 /**
@@ -215,19 +240,7 @@ export async function findDuplicates(
   if (!entries.length) return duplicates;
   const lookup = await libraryLookup();
   for (const entry of entries) {
-    const arxivId = entryArxivId(entry);
-    const found: [DuplicateMatch, LibraryHit[]][] = [
-      ["recid", entry.recid ? lookup.byRecid(entry.recid) : []],
-      ["arxiv", arxivId ? lookup.byArxiv(arxivId) : []],
-      ["doi", entry.doi ? lookup.byDOI(entry.doi) : []],
-    ];
-    const info = duplicateInfo(
-      mergeHits(
-        found.flatMap(([kind, hits]) =>
-          hits.map((hit) => ({ ...hit, by: [kind] })),
-        ),
-      ),
-    );
+    const info = duplicateInfo(paperHits(lookup, entry));
     if (info) duplicates.set(entry.id, info);
   }
   return duplicates;

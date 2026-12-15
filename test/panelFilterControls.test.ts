@@ -111,10 +111,16 @@ describe("References panel quick filters and filter history", () => {
     controller.allEntries = [
       entry("a", {
         localItemID: 3,
+        refereed: true,
+        citeable: true,
         publicationInfo: { journal_title: "Phys. Rev. D" },
       }),
       entry("b", { arxivDetails: { id: "2401.00002" } }),
-      entry("c", { publicationInfo: { journal_title: "Phys. Lett. B" } }),
+      entry("c", {
+        refereed: true,
+        citeable: true,
+        publicationInfo: { journal_title: "Phys. Lett. B" },
+      }),
     ];
     controller.renderReferenceList();
   }

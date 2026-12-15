@@ -23,6 +23,8 @@ export interface FilterHistoryInputOptions {
   store?: SearchHistoryStore;
   /** Enter: search for the text (the box is a search box) */
   onSubmit?: (value: string) => void;
+  /** Allow callers to record structured searches separately. */
+  rememberOnSubmit?: boolean;
 }
 
 export class FilterHistoryInput {
@@ -80,7 +82,7 @@ export class FilterHistoryInput {
       } else if (event.key === "Escape") {
         hint.hide();
       } else if (event.key === "Enter") {
-        this.remember();
+        if (options.rememberOnSubmit !== false) this.remember();
         hint.hide();
         options.onSubmit?.(input.value);
       }

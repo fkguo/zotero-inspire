@@ -6,8 +6,11 @@
 // constants.ts (QUICK_FILTER_CONFIGS), this module provides the predicate
 // functions.
 
+import { getPref, setPref } from "../../utils/prefs";
 import {
   HIGH_CITATIONS_THRESHOLD,
+  isQuickFilterType,
+  QUICK_FILTER_PREF_KEY,
   SMALL_AUTHOR_GROUP_THRESHOLD,
   type QuickFilterType,
 } from "./constants";
@@ -17,6 +20,38 @@ import type { InspireReferenceEntry, InspireArxivDetails } from "./types";
 // ─────────────────────────────────────────────────────────────────────────────
 // Filter Context
 // ─────────────────────────────────────────────────────────────────────────────
+
+/** Keep the same quick-filter presets in both INSPIRE views. */
+export function savedQuickFilters(): Set<QuickFilterType> {
+  let values: unknown = getPref(QUICK_FILTER_PREF_KEY);
+  if (typeof values === "string") {
+    try {
+      values = JSON.parse(values);
+    } catch {
+      return new Set();
+    }
+  }
+  const active = new Set(
+    Array.isArray(values) ? values.filter(isQuickFilterType) : [],
+  );
+  // When reading older preferences that contain both, keep the first here.
+  for (const [kept, dropped] of [
+    ["publishedOnly", "preprintOnly"],
+    ["recent1Year", "recent5Years"],
+    ["localItems", "onlineItems"],
+  ] as const) {
+    if (active.has(kept)) active.delete(dropped);
+  }
+  return active;
+}
+
+export function saveQuickFilters(active: ReadonlySet<QuickFilterType>): void {
+  try {
+    setPref(QUICK_FILTER_PREF_KEY, JSON.stringify([...active]));
+  } catch {
+    // The active view can still filter when preference storage is unavailable.
+  }
+}
 
 /**
  * Context data available to filter predicates.
@@ -123,10 +158,10 @@ export function matchesRecentYears(
 }
 
 /**
- * Published only filter: papers with journal information.
+ * INSPIRE's Published citation-summary cohort.
  */
 export function matchesPublishedOnly(entry: InspireReferenceEntry): boolean {
-  return hasJournalInfo(entry);
+  return entry.refereed === true && entry.citeable === true;
 }
 
 /**

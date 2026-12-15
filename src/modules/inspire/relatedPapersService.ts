@@ -629,6 +629,8 @@ function buildEntryFromLiteratureHit(
   const entry: InspireReferenceEntry = {
     id: `related-${recid || Date.now()}`,
     recid,
+    refereed: metaObj.refereed === true,
+    citeable: metaObj.citeable === true,
     title,
     titleOriginal: cleanedTitle,
     authors: authorNames,

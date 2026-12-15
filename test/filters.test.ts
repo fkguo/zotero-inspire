@@ -204,16 +204,25 @@ describe("matchesRecentYears", () => {
 });
 
 describe("matchesPublishedOnly", () => {
-  it("returns true for published papers", () => {
-    const entry = createEntry({
-      publicationInfo: { journal_title: "Phys. Rev. D" },
-    });
-    expect(matchesPublishedOnly(entry)).toBe(true);
+  it("requires both INSPIRE flags", () => {
+    expect(
+      matchesPublishedOnly(createEntry({ refereed: true, citeable: true })),
+    ).toBe(true);
+    expect(
+      matchesPublishedOnly(createEntry({ refereed: true, citeable: false })),
+    ).toBe(false);
   });
 
-  it("returns false for preprints", () => {
-    const entry = createEntry({ publicationInfo: undefined });
-    expect(matchesPublishedOnly(entry)).toBe(false);
+  it("excludes journal entries when INSPIRE's status is missing or non-refereed", () => {
+    const publicationInfo = { journal_title: "Phys. Rev. D" };
+    expect(
+      matchesPublishedOnly(createEntry({ publicationInfo, citeable: true })),
+    ).toBe(false);
+    expect(
+      matchesPublishedOnly(
+        createEntry({ publicationInfo, refereed: false, citeable: true }),
+      ),
+    ).toBe(false);
   });
 });
 
@@ -265,7 +274,9 @@ describe("matchesNonReviewOnly", () => {
   it("returns false for Annual Review journals", () => {
     const entry = createEntry({
       documentType: undefined,
-      publicationInfo: { journal_title: "Annual Review of Nuclear and Particle Science" },
+      publicationInfo: {
+        journal_title: "Annual Review of Nuclear and Particle Science",
+      },
     });
     expect(matchesNonReviewOnly(entry)).toBe(false);
   });
@@ -425,6 +436,8 @@ describe("applyQuickFilters", () => {
     const entry = createEntry({
       citationCount: 100,
       year: "2024",
+      refereed: true,
+      citeable: true,
       publicationInfo: { journal_title: "Phys. Rev. D" },
     });
 

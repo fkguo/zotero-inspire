@@ -82,7 +82,7 @@ A statistics visualization chart is displayed at the top of the panel for Refere
 - **Collapse/Expand**: Auto-clears chart filters when collapsed
 - **Author count filter**: "≤10 Authors" button excludes large collaborations
 - **Self-citation filter**: "Excl. self-cit." button excludes self-citations (By Citations view and Author Papers)
-- **Published filter**: "Published only" button shows only formally published papers
+- **Published filter**: the Published button keeps the records INSPIRE marks as refereed and citable
 
 ### 1.4 Filter System
 
@@ -872,6 +872,22 @@ Right-click on abstract preview card shows context menu:
 
 A separate window (`chrome://zoteroinspire/content/arxivBrowser.xhtml`) for reading arXiv listings of any category. Code: `src/modules/arxiv/` (data, adding) and `src/modules/arxiv/browser/` (window).
 
+The **arXiv** and **INSPIRE** buttons at the top switch between the two views without clearing their lists or selections. INSPIRE literature search uses the References panel’s search service, entry rows, filter history, quick filters and distribution charts. Ordinary queries load 25 results per page on demand and cache recently viewed pages. Text and quick filters apply across pages and update the list, distributions and citation statistics. **By Year** and **By Citations** switch both the chart and the result order. With self-citations excluded, citation sorting uses the citation counts shown in the list and covers up to the first 10,000 INSPIRE records. Selecting chart bars narrows the list while keeping the distribution of matching records visible. Clearing filters returns to the original page. The INSPIRE API provides the first 10,000 individual records per query.
+
+Hover a title for its abstract or an author for their profile card. Click a title to open the INSPIRE record, or select the row to read the abstract in the window. Follow an author or citation count to the corresponding search. **Back** restores the previous query, filters, page, selection and scroll position. Use `j` / `k` to move between papers and `n` / `p` to turn pages.
+
+The citation distribution counts citeable records, and **Published** follows the Published column in INSPIRE’s Citation Summary. Tab to a bar and press Enter or Space to select it. A selected year range stays visible when other filters change its count.
+
+Use the library marker to import a paper or show it in Zotero. Double-click the marker to open a PDF, including one attached to a secondary library copy. The result list supports batch import, related items, favorites, BibTeX and TeX key copying. **Add note or tags…** in the detail pane lets you choose an editable library copy. Right-click the abstract to copy it, including its LaTeX when available.
+
+**Easy Search…** combines the filled SPIRES fields with INSPIRE’s native `and` operator. Enter author initials and surnames as in INSPIRE, for example `f k guo` generates `a f k guo`. All title words must match, in any order. For an affiliation, enter a name or an acronym such as `PKU`. Choose an institution from the suggestions displayed with names and cities, or add a city or parent institution to narrow the search. The Easy Search button is highlighted while the form is open. To find papers citing one paper, enter the cited paper’s INSPIRE ID, arXiv ID, DOI, or journal, volume and page. For dates, choose During, Before or After and enter a four-digit year. The eprint field accepts an arXiv ID or link, or an old-style number with its archive selected.
+
+**Fill search box** inserts the generated query for editing. **Search** submits it with the current sort. **Clear** resets the form. Long search strings wrap in the history menu. Click outside the menu to close it. Scroll through the entries while the clear-history action stays visible at the bottom. The history menu shares ordinary searches with the sidebar and keeps searches with Country or RPP alongside their filters.
+
+The journal menu includes Nature, Nature Physics, Nature Communications and other presets. Choose **Other journal…** to enter the abbreviation used by INSPIRE, optionally with a volume and first page or article number.
+
+Use an English name or two-letter code for the country of an indexed author affiliation. Country and RPP appear as removable filters beside the INSPIRE query. The browser applies them to the first 10,000 results of the underlying INSPIRE search. The RPP filter matches INSPIRE IDs from the measurement listings of the 2026 *Review of Particle Physics*. The bundled ID list is derived from Particle Data Group data, licensed under CC BY 4.0. [Particle Data Group data](https://pdg.lbl.gov/2026/api/index.html) · [CC BY 4.0](https://creativecommons.org/licenses/by/4.0/)
+
 ### 15.1 Window and Entry Points
 
 | Entry           | Details                                                                                      |
@@ -928,9 +944,9 @@ A separate window (`chrome://zoteroinspire/content/arxivBrowser.xhtml`) for read
 - Abstracts: folded by default (`arxiv_browser_abstracts_expanded`); formulas are rendered when a row scrolls into view, in the `latex_render_mode` of the panel.
 - Divider: drag or ←/→ (2 % per press); stored in `arxiv_browser_list_share` (default 60 %, 25–80).
 - Filter box (150 ms debounce): authors, title, ID, categories, comments, journal reference with its abbreviations, abstract; accents normalized. Shares its history with the References panel.
-- Quick filters: Local items, Online items, ≤10 Authors (a collaboration is not counted as an author), Published (journal reference), arXiv only. The panel's citation, recency, review and related-item filters are not offered, as they need INSPIRE data or the panel's current item.
+- Quick filters: Local items, Online items, ≤10 Authors (a collaboration is not counted as an author), Has journal reference, arXiv only. The panel's citation, recency, review and related-item filters are not offered, as they need INSPIRE data or the panel's current item.
 - In-library marks: `findItemsByArxivs()` on the library index (all libraries, trash and feeds excluded); recomputed when the index changes.
-- **Add note or tags…** in the detail pane checks which library copies are editable. The selected copy receives a Zotero child note or additional tags, with both changes saved in a single transaction when requested together. The dialog can be moved by dragging its title.
+- **Add note or tags…** in the detail pane checks which library copies are editable. The selected copy receives a Zotero child note or additional tags, with both changes saved in a single transaction when requested together. Drag anywhere along the dialog’s title bar to move it, in either search mode.
 - Author card: the paper's INSPIRE record (one search per paper by arXiv ID) identifies authors; otherwise the local card. No search by name.
 - Version chooser: for a paper with several versions, the detail pane's version is a `<select>` of v1…vN. The newest comes from the listing; an older one is fetched once from the arXiv API (`id_list=<id>v<k>`, kept per window) and shown with its own title, authors, abstract, comments, journal reference and submission date (the API's `updated`). PDF opens a library PDF naming that version (URL or title "arXiv preprint PDF vN"; for the newest also one naming no version), else arXiv's PDF of that version; HTML and Save refer to that version.
 - Status area: loading status with countdown to the next arXiv request; INSPIRE completion line (15.9).

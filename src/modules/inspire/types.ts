@@ -99,6 +99,8 @@ export interface InspireReferenceEntry {
   id: string;
   label?: string;
   recid?: string;
+  refereed?: boolean;
+  citeable?: boolean;
   inspireUrl?: string;
   fallbackUrl?: string;
   title: string;

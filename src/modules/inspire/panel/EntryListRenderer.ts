@@ -54,7 +54,7 @@ import {
   type EntryRowStyles,
 } from "./RowPoolManager";
 import { applyLocalMarker } from "./localMarker";
-import type { LocalPaper } from "../library/localStatus";
+import { entryArxivId, type LocalPaper } from "../library/localStatus";
 
 // ─────────────────────────────────────────────────────────────────────────────
 // Types
@@ -145,14 +145,21 @@ export interface EntryRowAdapter {
 
 /**
  * The References panel's PDF button: open the PDF of a paper in the library,
- * or find its full text; disabled for papers not in the library.
+ * or find its full text. For online records, open the arXiv PDF if available.
  */
 export function panelPdfButton(
   entry: InspireReferenceEntry,
   hasPdf: boolean,
 ): PdfButtonSpec {
   if (!entry.localItemID) {
-    return { state: PdfButtonState.DISABLED };
+    const id = entryArxivId(entry);
+    return id
+      ? {
+          state: PdfButtonState.ONLINE,
+          url: `https://arxiv.org/pdf/${id}`,
+          title: getString("arxiv-browser-open-pdf"),
+        }
+      : { state: PdfButtonState.DISABLED };
   }
   return { state: hasPdf ? PdfButtonState.HAS_PDF : PdfButtonState.FIND_PDF };
 }
@@ -756,7 +763,7 @@ export class EntryListRenderer {
    * Append clickable author links to a container.
    * Handles "et al." format and large collaborations.
    */
-  private appendAuthorLinks(
+  appendAuthorLinks(
     container: HTMLElement,
     entry: InspireReferenceEntry,
     maxAuthors: number,

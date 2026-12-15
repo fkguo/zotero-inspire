@@ -49,6 +49,8 @@ export interface InspireLiteratureMetadata {
   authors?: InspireAuthor[];
   author_count?: number;
   publication_info?: InspirePublicationInfo[];
+  refereed?: boolean;
+  citeable?: boolean;
   arxiv_eprints?: InspireArxivEprint[];
   dois?: InspireDOI[];
   citation_count?: number;

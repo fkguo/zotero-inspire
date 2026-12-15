@@ -74,7 +74,7 @@ export function showAbstractContextMenu(
   event: MouseEvent,
   container: HTMLElement,
   options: AbstractContextMenuOptions,
-): void {
+): XUL.MenuPopup {
   const mainWindow = Zotero.getMainWindow();
   const doc =
     options.document || mainWindow?.document || container.ownerDocument;
@@ -233,4 +233,5 @@ export function showAbstractContextMenu(
     { once: true },
   );
   popup.openPopupAtScreen(event.screenX, event.screenY, true);
+  return popup;
 }

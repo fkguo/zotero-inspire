@@ -31,6 +31,7 @@ export interface LibraryLookup {
   byArxiv(arxivId: string, libraryID?: number): LibraryHit[];
   byRecid(recid: string, libraryID?: number): LibraryHit[];
   byDOI(doi: string, libraryID?: number): LibraryHit[];
+  recidOf?(itemID: number): string | null | undefined;
 }
 
 /** The library could not be read: nothing is known about what it holds */
@@ -204,6 +205,10 @@ class LibraryIndex implements LibraryLookup {
 
   byRecid(recid: string, libraryID?: number): LibraryHit[] {
     return this.hits(this.recid.get(recid.trim()), libraryID);
+  }
+
+  recidOf(itemID: number): string | null | undefined {
+    return this.items.get(itemID)?.recid;
   }
 
   byDOI(doi: string, libraryID?: number): LibraryHit[] {

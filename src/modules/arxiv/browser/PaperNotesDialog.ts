@@ -1,9 +1,14 @@
 import { config } from "../../../../package.json";
+import { makeDialogDraggable } from "../../../utils/dialogDrag";
 import { getString } from "../../../utils/locale";
 import type { WindowReporter } from "./browserActions";
-import type { BrowserEntry } from "./browserList";
+import type { LocalPaper } from "../../inspire/library/localStatus";
 import { button, html } from "./dom";
-import { editablePaperCopies, savePaperNotes } from "./paperNotes";
+import {
+  editablePaperCopies,
+  savePaperNotes,
+  type PaperNotesIdentity,
+} from "./paperNotes";
 
 export class PaperNotesDialog {
   private dialog: HTMLDialogElement | undefined;
@@ -29,18 +34,21 @@ export class PaperNotesDialog {
     this.dialog = undefined;
   }
 
-  async open(entry: BrowserEntry, anchor: HTMLElement): Promise<void> {
+  async open(
+    entry: LocalPaper & { listing?: { id: string } },
+    anchor: HTMLElement,
+  ): Promise<void> {
     const primary = entry.localItemID;
     if (!primary || this.opening || this.isOpen || this.disposed) return;
     this.opening = true;
     try {
-      const arxivID = entry.listing.id;
+      const identity = entry.listing?.id ?? entry;
       const choices = await editablePaperCopies(
         entry.localItemIDs?.length ? entry.localItemIDs : [primary],
-        arxivID,
+        identity,
       );
       if (this.disposed || !anchor.isConnected) return;
-      if (choices.length) this.show(arxivID, choices);
+      if (choices.length) this.show(identity, choices);
       else
         this.reporter.notify(
           getString("arxiv-browser-paper-notes-unavailable"),
@@ -54,7 +62,10 @@ export class PaperNotesDialog {
     }
   }
 
-  private show(arxivID: string, items: readonly Zotero.Item[]): void {
+  private show(
+    identity: PaperNotesIdentity,
+    items: readonly Zotero.Item[],
+  ): void {
     const doc = this.root.ownerDocument;
     const dialog = html(doc, "dialog", "arxiv-browser__paper-notes");
     dialog.setAttribute("aria-labelledby", "arxiv-browser-paper-notes-title");
@@ -145,7 +156,7 @@ export class PaperNotesDialog {
       target.disabled = tags.disabled = note.disabled = cancel.disabled = true;
       status.textContent = "";
       update();
-      void savePaperNotes(itemID, arxivID, text, additions)
+      void savePaperNotes(itemID, identity, text, additions)
         .then((saved) => {
           if (this.disposed) return;
           if (!saved) {
@@ -192,7 +203,7 @@ export class PaperNotesDialog {
     this.dialog = dialog;
     try {
       dialog.showModal();
-      this.stopDragging = dragByTitle(dialog, title);
+      this.stopDragging = makeDialogDraggable(dialog, title);
       note.focus();
     } catch (error) {
       this.stopDragging?.();
@@ -202,54 +213,6 @@ export class PaperNotesDialog {
       throw error;
     }
   }
-}
-
-function dragByTitle(
-  dialog: HTMLDialogElement,
-  title: HTMLElement,
-): (() => void) | undefined {
-  const win = dialog.ownerDocument.defaultView;
-  if (!win) return;
-  let drag: { pointer: number; x: number; y: number } | undefined;
-
-  const place = (x: number, y: number) => {
-    const { width, height } = dialog.getBoundingClientRect();
-    dialog.style.left = `${Math.max(0, Math.min(x, win.innerWidth - width))}px`;
-    dialog.style.top = `${Math.max(0, Math.min(y, win.innerHeight - height))}px`;
-  };
-  const keepVisible = () => {
-    if (!dialog.style.left) return;
-    const { left, top } = dialog.getBoundingClientRect();
-    place(left, top);
-  };
-  win.addEventListener("resize", keepVisible);
-
-  title.addEventListener("pointerdown", (event) => {
-    if (event.button !== 0 || drag) return;
-    event.preventDefault();
-    title.setPointerCapture(event.pointerId);
-    const { left, top } = dialog.getBoundingClientRect();
-    dialog.style.position = "fixed";
-    dialog.style.inset = "auto";
-    dialog.style.margin = "0";
-    place(left, top);
-    drag = {
-      pointer: event.pointerId,
-      x: event.clientX - left,
-      y: event.clientY - top,
-    };
-  });
-  title.addEventListener("pointermove", (event) => {
-    if (!drag || drag.pointer !== event.pointerId) return;
-    place(event.clientX - drag.x, event.clientY - drag.y);
-  });
-  const end = (event: PointerEvent) => {
-    if (drag?.pointer === event.pointerId) drag = undefined;
-  };
-  title.addEventListener("pointerup", end);
-  title.addEventListener("pointercancel", end);
-  title.addEventListener("lostpointercapture", end);
-  return () => win.removeEventListener("resize", keepVisible);
 }
 
 function field(doc: Document, text: string, control: HTMLElement): HTMLElement {

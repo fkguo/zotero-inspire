@@ -30,6 +30,8 @@ function entry(
 // The current year is pinned to 2026 in beforeEach.
 const ENTRIES: InspireReferenceEntry[] = [
   entry("reviewByType", {
+    refereed: true,
+    citeable: true,
     documentType: ["review"],
     publicationInfo: { journal_title: "Phys. Rev. D" },
     arxivDetails: { id: "2601.00001", categories: ["hep-ph"] },
@@ -39,12 +41,16 @@ const ENTRIES: InspireReferenceEntry[] = [
     localItemID: 3,
   }),
   entry("reviewByJournal", {
+    refereed: false,
+    citeable: true,
     documentType: ["article"],
     publicationInfo: { journal_title: "Phys. Rept." },
     year: "2025",
     citationCount: 10,
   }),
   entry("article", {
+    refereed: true,
+    citeable: true,
     documentType: ["article"],
     publicationInfo: { journal_title: "Phys. Lett. B" },
     arxivDetails: { id: "2602.00002", categories: ["hep-ph"] },
@@ -62,6 +68,8 @@ const ENTRIES: InspireReferenceEntry[] = [
   }),
   entry("bare", { year: "n.d." }),
   entry("oldPublished", {
+    refereed: true,
+    citeable: true,
     documentType: ["article"],
     publicationInfo: { journal_title: "Nucl. Phys. B" },
     year: "2010",
@@ -77,7 +85,7 @@ const EXPECTED: Record<QuickFilterType, string[]> = {
   recent5Years: ["reviewByType", "reviewByJournal", "article", "preprint"],
   recent1Year: ["reviewByType", "article"],
   nonReviewOnly: ["article", "preprint", "bare", "oldPublished"],
-  publishedOnly: ["reviewByType", "reviewByJournal", "article", "oldPublished"],
+  publishedOnly: ["reviewByType", "article", "oldPublished"],
   preprintOnly: ["preprint"],
   // The item shown is related to the item of reviewByType (item 3); the
   // paper oldPublished has no item, so it cannot be related to any

@@ -1,6 +1,5 @@
 // ─────────────────────────────────────────────────────────────────────────────
-// SearchService - INSPIRE Search API logic for References Panel
-// Extracted from InspireReferencePanelController (Phase 0.2 of zinspire.ts refactor)
+// INSPIRE literature search for the References panel and the browser.
 //
 // Responsibilities:
 // - Fetch search results from INSPIRE API with pagination
@@ -15,6 +14,10 @@
 // ─────────────────────────────────────────────────────────────────────────────
 
 import { cleanMathTitle } from "../../../utils/mathTitle";
+import {
+  edition as RPP_EDITION,
+  recids as rppReferenceIds,
+} from "../data/rppReferences.json";
 import {
   INSPIRE_API_BASE,
   INSPIRE_LITERATURE_URL,
@@ -49,6 +52,7 @@ import {
 export type SearchProgressCallback = (
   entries: InspireReferenceEntry[],
   total: number | null,
+  scanned?: number,
 ) => void;
 
 /**
@@ -63,11 +67,117 @@ export interface SearchFetchOptions {
   signal?: AbortSignal;
   /** Progress callback */
   onProgress?: SearchProgressCallback;
+  filters?: InspireSearchFilters;
+  /** Report a failed page to callers that display statistics for the loaded set. */
+  requireComplete?: boolean;
 }
 
-// ─────────────────────────────────────────────────────────────────────────────
-// Search Service Functions
-// ─────────────────────────────────────────────────────────────────────────────
+export { RPP_EDITION };
+export const INSPIRE_SEARCH_PAGE_SIZE = 25;
+const rppRecids = new Set(rppReferenceIds);
+const lastRppRecid = rppReferenceIds[rppReferenceIds.length - 1];
+
+export interface InspireSearchFilters {
+  institutionIds?: ReadonlySet<string>;
+  rpp?: boolean;
+}
+
+type SearchRequest = Pick<SearchFetchOptions, "query" | "sort" | "signal">;
+
+function requestSearchPage(
+  { query, sort, signal }: SearchRequest,
+  page: number,
+  size: number,
+  fields = API_FIELDS_LIST_DISPLAY,
+): Promise<Response> {
+  const url = `${INSPIRE_API_BASE}/literature?q=${encodeURIComponent(query)}&size=${size}&page=${page}&sort=${sort}${buildFieldsParam(fields)}`;
+  return inspireFetch(url, signal ? { signal } : undefined);
+}
+
+async function readSearchPage(response: Response) {
+  const payload =
+    (await response.json()) as unknown as InspireLiteratureSearchResponse | null;
+  const hits = payload?.hits;
+  return {
+    total: hits?.total,
+    hits: Array.isArray(hits?.hits) ? hits.hits : undefined,
+  };
+}
+
+export interface InspireSearchPage {
+  entries: InspireReferenceEntry[];
+  total: number;
+}
+
+/** Read one page in the same sort order as the INSPIRE website. */
+export async function fetchInspireSearchPage({
+  page,
+  ...request
+}: SearchRequest & { page: number }): Promise<InspireSearchPage> {
+  const response = await requestSearchPage(
+    request,
+    page,
+    INSPIRE_SEARCH_PAGE_SIZE,
+  );
+  if (!response.ok) throw new Error(`Search failed: HTTP ${response.status}`);
+  const { total, hits } = await readSearchPage(response);
+  if (
+    total === undefined ||
+    !Number.isSafeInteger(total) ||
+    total < 0 ||
+    !hits
+  ) {
+    throw new Error("Invalid INSPIRE search page");
+  }
+  const strings = getCachedStrings();
+  return {
+    total,
+    entries: hits.map((hit, index) =>
+      buildEntryFromSearchHit(hit, index, strings),
+    ),
+  };
+}
+
+/** Resolve an identifier only when it names exactly one literature record. */
+export async function searchUniqueInspireRecid(
+  query: string,
+  signal?: AbortSignal,
+): Promise<string | null> {
+  const response = await requestSearchPage(
+    { query, sort: "mostrecent", signal },
+    1,
+    2,
+    "control_number",
+  );
+  if (!response.ok) throw new Error(`INSPIRE search: HTTP ${response.status}`);
+  const { total, hits } = await readSearchPage(response);
+  const recid = String(hits?.[0]?.metadata?.control_number ?? "");
+  return total === 1 && /^\d+$/.test(recid) ? recid : null;
+}
+
+/** Match a linked institution or the RPP edition, using the same search hits. */
+function matchesSearchFilters(
+  hit: InspireLiteratureSearchResponse["hits"]["hits"][number],
+  filters: InspireSearchFilters,
+): boolean {
+  const institutionIds = filters.institutionIds;
+  if (filters.rpp && !rppRecids.has(Number(hit?.metadata?.control_number))) {
+    return false;
+  }
+  return (
+    !institutionIds ||
+    Boolean(
+      hit?.metadata?.authors?.some((author) =>
+        author.affiliations?.some((affiliation) => {
+          const id = affiliation.record?.$ref?.match(
+            /\/institutions\/(\d+)$/,
+          )?.[1];
+          return id !== undefined && institutionIds.has(id);
+        }),
+      ),
+    )
+  );
+}
 
 /**
  * Fetch search results from INSPIRE API with pagination support.
@@ -84,109 +194,98 @@ export interface SearchFetchOptions {
 export async function fetchInspireSearch(
   options: SearchFetchOptions,
 ): Promise<InspireReferenceEntry[]> {
-  const { query, sort, signal, onProgress } = options;
+  const { signal, onProgress, filters, requireComplete, query } = options;
   const entries: InspireReferenceEntry[] = [];
-  const encodedQuery = encodeURIComponent(query);
-  const sortParam = `&sort=${sort}`;
-  const fieldsParam = buildFieldsParam(API_FIELDS_LIST_DISPLAY);
+  const request = filters?.rpp
+    ? {
+        ...options,
+        query:
+          query === "*"
+            ? `recid <= ${lastRppRecid}`
+            : `(${query}) and recid <= ${lastRppRecid}`,
+      }
+    : options;
+  const fields = filters?.institutionIds
+    ? `${API_FIELDS_LIST_DISPLAY},authors.affiliations.record`
+    : API_FIELDS_LIST_DISPLAY;
+  const seen = new Set<string>();
+  let scanned = 0;
+  async function readPage(page: number) {
+    const response = await requestSearchPage(
+      request,
+      page,
+      CITED_BY_PAGE_SIZE,
+      fields,
+    ).catch((error: unknown) => {
+      if (page === 1 || requireComplete) throw error;
+      return null;
+    });
+    if (!response) return { total: undefined, hits: undefined };
+    if (!response.ok) {
+      if (page === 1 || requireComplete)
+        throw new Error(`Search failed: HTTP ${response.status}`);
+      return { total: undefined, hits: undefined };
+    }
+    const result = await readSearchPage(response);
+    if (
+      requireComplete &&
+      (result.total === undefined ||
+        result.total < 0 ||
+        !Number.isSafeInteger(result.total) ||
+        !result.hits)
+    ) {
+      throw new Error("Invalid INSPIRE search page");
+    }
+    return result;
+  }
 
-  // Fetch first page to get total count
-  const firstUrl = `${INSPIRE_API_BASE}/literature?q=${encodedQuery}&size=${CITED_BY_PAGE_SIZE}&page=1${sortParam}${fieldsParam}`;
-  let fetchError: Error | undefined;
-  const firstResponse = await inspireFetch(
-    firstUrl,
-    signal ? { signal } : undefined,
+  function append(
+    hits: NonNullable<Awaited<ReturnType<typeof readSearchPage>>["hits"]>,
+  ) {
+    const strings = getCachedStrings();
+    scanned += hits.length;
+    for (const hit of hits) {
+      if (signal?.aborted) break;
+      if (filters && !matchesSearchFilters(hit, filters)) continue;
+      if (requireComplete) {
+        const id = String(hit?.metadata?.control_number ?? "");
+        if (!/^\d+$/.test(id) || seen.has(id)) continue;
+        seen.add(id);
+      }
+      entries.push(buildEntryFromSearchHit(hit, entries.length, strings));
+    }
+  }
+
+  const { total: totalHits = 0, hits: firstHits = [] } = await readPage(
+    1,
   ).catch((err) => {
-    fetchError = err instanceof Error ? err : new Error(String(err));
-    Zotero.debug(`[SearchService] First page fetch failed: ${err}`);
-    return null;
+    Zotero.debug(`[SearchService] First page failed: ${err}`);
+    throw err instanceof Error ? err : new Error(String(err));
   });
+  if (!totalHits) return [];
+  append(firstHits);
+  onProgress?.(entries, totalHits, scanned);
 
-  if (!firstResponse) {
-    // Preserve original error message for debugging
-    throw fetchError || new Error("Search failed: no response");
-  }
-  if (!firstResponse.ok) {
-    throw new Error(`Search failed: HTTP ${firstResponse.status}`);
-  }
-
-  const firstPayload: unknown = await firstResponse.json();
-  const totalHits =
-    (firstPayload as { hits?: { total?: number } })?.hits?.total ?? 0;
-  const firstHits = Array.isArray(
-    (firstPayload as { hits?: { hits?: unknown[] } })?.hits?.hits,
-  )
-    ? (firstPayload as { hits: { hits: unknown[] } }).hits.hits
-    : [];
-
-  if (totalHits === 0) {
-    return [];
-  }
-
-  // Process first page
-  const strings = getCachedStrings();
-  for (let i = 0; i < firstHits.length; i++) {
-    if (signal?.aborted) break;
-    entries.push(buildEntryFromSearchHit(firstHits[i], i, strings));
-  }
-
-  // Report progress for first page
-  if (onProgress) {
-    onProgress(entries, totalHits);
-  }
-
-  // Calculate total pages
   const totalPages = Math.ceil(
     Math.min(totalHits, CITED_BY_MAX_RESULTS) / CITED_BY_PAGE_SIZE,
   );
-  if (totalPages <= 1) {
-    return entries;
-  }
-
-  // Fetch remaining pages in parallel batches
   for (
-    let batchStart = 2;
-    batchStart <= totalPages;
-    batchStart += CITED_BY_PARALLEL_BATCH_SIZE
+    let start = 2;
+    start <= totalPages;
+    start += CITED_BY_PARALLEL_BATCH_SIZE
   ) {
     if (signal?.aborted) break;
-
-    const batchPages: number[] = [];
-    for (
-      let p = batchStart;
-      p < batchStart + CITED_BY_PARALLEL_BATCH_SIZE && p <= totalPages;
-      p++
-    ) {
-      batchPages.push(p);
-    }
-
-    const batchResults = await Promise.all(
-      batchPages.map(async (pageNum) => {
-        const url = `${INSPIRE_API_BASE}/literature?q=${encodedQuery}&size=${CITED_BY_PAGE_SIZE}&page=${pageNum}${sortParam}${fieldsParam}`;
-        const response = await inspireFetch(
-          url,
-          signal ? { signal } : undefined,
-        ).catch(() => null);
-        if (!response || !response.ok) return [];
-        const payload = (await response.json()) as unknown as
-          | InspireLiteratureSearchResponse
-          | null;
-        return Array.isArray(payload?.hits?.hits) ? payload.hits.hits : [];
-      }),
+    const pageCount = Math.min(
+      CITED_BY_PARALLEL_BATCH_SIZE,
+      totalPages - start + 1,
     );
-
-    // Process batch results
-    for (const pageHits of batchResults) {
-      for (const hit of pageHits) {
-        if (signal?.aborted) break;
-        entries.push(buildEntryFromSearchHit(hit, entries.length, strings));
-      }
+    const pages = await Promise.all(
+      Array.from({ length: pageCount }, (_, i) => readPage(start + i)),
+    );
+    for (const page of pages) {
+      if (page.hits?.length) append(page.hits);
     }
-
-    // Report progress
-    if (onProgress && !signal?.aborted) {
-      onProgress(entries, totalHits);
-    }
+    if (!signal?.aborted) onProgress?.(entries, totalHits, scanned);
   }
 
   return entries;
@@ -210,7 +309,8 @@ export function buildEntryFromSearchHit(
 
   const recid = String(metaObj?.control_number ?? "");
   const rawTitle =
-    ((metaObj?.titles as { title?: string }[])?.[0]?.title as string) || undefined;
+    ((metaObj?.titles as { title?: string }[])?.[0]?.title as string) ||
+    undefined;
   const cleanedTitle = cleanMathTitle(rawTitle);
   const title = cleanedTitle || strings.noTitle;
   const authors = (metaObj?.authors as unknown[]) ?? [];
@@ -263,6 +363,8 @@ export function buildEntryFromSearchHit(
   const entry: InspireReferenceEntry = {
     id: `search-${index}-${recid || Date.now()}`,
     recid,
+    refereed: metaObj.refereed === true,
+    citeable: metaObj.citeable === true,
     title,
     titleOriginal: cleanedTitle,
     authors: authorNames,

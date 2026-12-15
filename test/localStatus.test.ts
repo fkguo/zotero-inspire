@@ -170,3 +170,25 @@ describe("refreshLocalState", () => {
     expect(await second).toEqual([paper]);
   });
 });
+
+it("uses arXiv ID and DOI for copies without accepting a conflicting INSPIRE record", async () => {
+  const hit = (itemID: number, hasRecid = false) => ({
+    itemID,
+    libraryID: 1,
+    hasRecid,
+  });
+  index.libraryLookup.mockResolvedValue({
+    byRecid: () => [hit(10, true)],
+    byArxiv: () => [hit(8), hit(9, true)],
+    byDOI: () => [hit(8), hit(11)],
+    recidOf: (id: number) => (id === 9 ? "999" : id === 10 ? "123" : null),
+  });
+  const paper: LocalPaper = {
+    recid: "123",
+    arxivDetails: { id: "1210.6623" },
+    doi: "10.1000/example",
+  };
+  await refreshLocalState([paper]);
+  expect(paper.localItemID).toBe(10);
+  expect(paper.localItemIDs).toEqual([10, 8, 11]);
+});

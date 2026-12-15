@@ -5,7 +5,8 @@ import {
 } from "./graphControls";
 import { promptGraphSaveFile, saveGraphPNG } from "./graphFileIO";
 import type { AuthorPreviewCallbacks } from "./AuthorPreviewController";
-import { createGraphWindow, makeGraphWindowDraggable } from "./graphWindow";
+import { makeDialogDraggable } from "../../../utils/dialogDrag";
+import { createGraphWindow } from "./graphWindow";
 import { AcademicTreeView } from "./AcademicTreeView";
 import type { AuthorSearchInfo } from "../types";
 import { getString } from "../../../utils/locale";
@@ -325,7 +326,7 @@ export class CitationGraphDialog {
     header.style.userSelect = "none";
 
     const win = this.doc.defaultView;
-    this.dialogDragCleanup = makeGraphWindowDraggable(this.doc, dialog, header);
+    this.dialogDragCleanup = makeDialogDraggable(dialog, header);
     const headerLeft = this.doc.createElement("div");
     headerLeft.style.cssText = `
       display: flex;
@@ -740,7 +741,7 @@ export class CitationGraphDialog {
     maximize.style.marginLeft = "auto";
     maximize.addEventListener("click", toggleMaximized);
     modes.append(windowTitle, citationsMode, academicMode, maximize, closeBtn);
-    const modeDragCleanup = makeGraphWindowDraggable(this.doc, dialog, modes);
+    const modeDragCleanup = makeDialogDraggable(dialog, modes);
     const headerDragCleanup = this.dialogDragCleanup;
     this.dialogDragCleanup = () => {
       headerDragCleanup?.();

@@ -98,6 +98,6 @@ export async function createItemFromInspireRecord(
   signal?: AbortSignal,
 ): Promise<Zotero.Item | null> {
   const meta = await fetchInspireMetaByRecid(recid, signal);
-  if (meta === -1) return null;
+  if (meta === -1 || signal?.aborted) return null;
   return createItemFromInspireMeta(meta, target);
 }
