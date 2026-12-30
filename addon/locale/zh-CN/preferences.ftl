@@ -3,6 +3,7 @@ pref-citekey = 使用 INSPIRE 引用键
 pref-extra-order = Extra 字段顺序
 pref-arxiv-tag = arXiv 主分类标签
 pref-refs-panel = 引用面板
+pref-connections-graph = 关系图
 pref-reader-history = 阅读器视图导航
 pref-nofound = 未找到 INSPIRE 记录
 pref-latex-label = 摘要 LaTeX：
@@ -71,6 +72,9 @@ pref-related-papers-max-results-desc = “相关”标签页最多显示多少�
 
 pref-citation-graph-max-results-label = 引用关系图显示数量：
 pref-citation-graph-max-results-desc = 引用关系图中参考文献/被引文献最多显示多少条（默认：25）。
+pref-academic-tree-supplement =
+    .label = 用 Academic Family Tree 补充学术谱系
+pref-academic-tree-supplement-desc = 从本地快照补充 INSPIRE 未列出的师生关系，以虚线箭头显示。已关联的人物可按所选代数继续展开 INSPIRE 记录。选择“全部关系”并重新加载谱系后生效。
 
 pref-keyboard-shortcuts-title = 键盘快捷键
 pref-keyboard-shortcuts-desc = 使用键盘导航和操作条目

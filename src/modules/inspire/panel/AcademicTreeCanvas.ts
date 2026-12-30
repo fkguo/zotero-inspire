@@ -1,4 +1,5 @@
 import { createAcademicRouter } from "../academicTreeRouting";
+import { AFT_CREDIT, hasFamilyTreeLinks } from "../academicFamilyTree";
 import { academicPrimaryLineage } from "../academicTreeExploration";
 import { serializeAcademicSVG } from "../academicTreeSVG";
 import type { AcademicTreeGraph, AcademicTreeNode } from "../academicTreeTypes";
@@ -310,7 +311,16 @@ export class AcademicTreeCanvas {
       1,
       Math.ceil(full ? this.layout.height : rect.height || 600),
     );
-    return serializeAcademicSVG(this.doc, this.element, full, width, height);
+    return serializeAcademicSVG(
+      this.doc,
+      this.element,
+      full,
+      width,
+      height,
+      this.renderedGraph && hasFamilyTreeLinks(this.renderedGraph)
+        ? AFT_CREDIT
+        : undefined,
+    );
   }
   render(
     graph: AcademicTreeGraph,
@@ -432,7 +442,15 @@ export class AcademicTreeCanvas {
     overlayLayer.setAttribute("pointer-events", "none");
     fragment.append(edgeLayer, overlayLayer);
     const route = createAcademicRouter(this.layout.nodes, graph.edges);
-    for (const edge of graph.edges) {
+    // Shared segments stay solid when the same advisor has students in both
+    // sources. Only the added branches should look dashed.
+    const drawOrder = hasFamilyTreeLinks(graph)
+      ? [
+          ...graph.edges.filter((edge) => edge.familyTree),
+          ...graph.edges.filter((edge) => !edge.familyTree),
+        ]
+      : graph.edges;
+    for (const edge of drawOrder) {
       const from = positions.get(edge.source),
         to = positions.get(edge.target);
       if (!from || !to) continue;
@@ -457,6 +475,8 @@ export class AcademicTreeCanvas {
       hit.setAttribute("stroke-width", "8");
       hit.setAttribute("pointer-events", "stroke");
       hit.setAttribute("data-edge-hit", `${edge.source}|${edge.target}`);
+      // Leave the halo and pointer target continuous, including between dashes.
+      if (edge.familyTree) path.setAttribute("stroke-dasharray", "5 3");
       hit.addEventListener("mouseenter", () => {
         this.hoveredEdge = edge;
         this.emphasize();
@@ -609,8 +629,9 @@ export class AcademicTreeCanvas {
       }
       text.setAttribute("aria-label", node.name);
       const follow = (event: Event) => {
+        if (!node.recid) return; // Allow the card to select an external or unlinked person.
         event.stopPropagation();
-        if (!this.moved && node.recid) this.reRoot(node);
+        if (!this.moved) this.reRoot(node);
       };
       text.addEventListener("click", follow);
       text.addEventListener("keydown", (event) => {

@@ -1,5 +1,6 @@
 import { promptGraphSaveFile, saveGraphPNG } from "./graphFileIO";
 import { getString } from "../../../utils/locale";
+import { AFT_CREDIT, hasFamilyTreeLinks } from "../academicFamilyTree";
 import type { AcademicTreeGraph } from "../academicTreeTypes";
 import {
   academicTreeCSV,
@@ -24,9 +25,16 @@ export async function exportAcademicTree(
       {
         schemaVersion: 1,
         source: "https://inspirehep.net",
+        ...(hasFamilyTreeLinks(graph) ? { familyTreeSource: AFT_CREDIT } : {}),
         exportedAt: new Date().toISOString(),
         scope: full ? "full-loaded-tree" : "visible-tree",
-        graph,
+        graph: {
+          ...graph,
+          nodes: graph.nodes.map(
+            ({ bai, orcid, advisorsFiltered, studentsFiltered, ...node }) =>
+              node,
+          ),
+        },
         view: state,
         settings,
         viewport: canvas.captureViewport(),

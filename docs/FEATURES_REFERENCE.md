@@ -153,6 +153,7 @@ The **Citation Graph** dialog provides a 1-hop visualization of **References** (
   - Main toolbar button next to Zotero's search box (opens an empty canvas if no seeds are available)
   - Right-click menu → **INSPIRE** → **Combined Citation Graph…** (multi-seed)
 - **Interactions**: click node to jump to Zotero item (if present); right-click to re-root; Cmd/Ctrl+click to add as seed; drag to pan; Cmd/Ctrl+wheel to zoom
+- In **Preferences → Connections Graph**, set **Citation graph papers to show** to limit each side to 5–200 papers (default 25).
 - **Time zoom**: drag the range sliders under each x-axis to focus on a time window (left/right independent); nodes outside the window are hidden
 - **Reviews toggle**: include/exclude review articles (including PDG RPP)
 
@@ -183,7 +184,19 @@ Open **Academic Tree** from an author preview card or the Author Papers profile,
 - **Refresh from INSPIRE** fetches fresh records for the current tree and expanded branches, retaining the previous graph while loading or if refresh fails. **Retry** appears after failures; **Continue loading** appears after **Stop**. Both reuse successful requests. Refresh preserves generation and relationship settings and the view position.
 - Author cards show affiliations explicitly marked current by INSPIRE beneath the name. Historical or missing affiliations are omitted; hover over shortened text to read it in full.
 - Results load progressively and can be stopped. The initial budget is 200 people; **Load more** increases it up to 1000. Focus on a branch to explore larger genealogies.
-- Data comes from public INSPIRE author records. People are merged by author ID. Dashed cards contain names without linked author records and cannot be expanded automatically. Missing records do not establish that a relationship does not exist; failed branches can be retried.
+- The tree uses public INSPIRE author records by default. A single request can retrieve the students of several advisors or the profiles of several people. Each relationship is checked against the student’s public advisor IDs. Dashed cards have no linked INSPIRE author ID.
+
+**Optional graduate training links.** Enable **Supplement Academic Tree with Academic Family Tree data** in **Preferences → Connections Graph**, choose **All relationships**, and reload the tree. For each expanded branch, the plugin checks a local [Academic Family Tree (AFT)](https://www.academictree.org/) snapshot for additional advisors and students, even when INSPIRE already lists some.
+
+For people with a verified INSPIRE author ID, the plugin reads the ID locally and follows their INSPIRE records in the selected direction up to the requested depth. You can also select their card and expand the other direction. People without a reliable match keep their AFT cards. Opening a tree does not trigger individual identity searches.
+
+When both sources list the same advisor–student pair, the graph keeps one INSPIRE link with all its degree labels. A student with several advisors can have several incoming arrows on one card. The plugin skips failed lookups and directions with withheld records. If a name suggests a duplicate and the identifiers are inconclusive, the plugin skips that candidate.
+
+Dashed arrows labeled **Graduate (AFT)** do not distinguish master’s from doctoral training. They appear only under **All relationships**. Select a linked card and choose **Open Academic Family Tree** to inspect the source. Exports identify the supplementary data. Only opening the external page contacts the site.
+
+The subset comes from Stephen V. David’s [Academic Family Tree Data Export of 23 April 2026](https://doi.org/10.5281/zenodo.19739198), adapted under [CC BY 4.0](https://creativecommons.org/licenses/by/4.0/). The bundled index uses ORCID, [Wikidata](https://www.wikidata.org/wiki/Property:P2381) and other public identifiers to check INSPIRE records in batches before packaging. It stores the BAI and numeric author ID for unambiguous matches. When no shared identifier is available, the index can use a matching surname and given name together with a known advisor or student in both sources. The match must be unique in both directions. Initials alone are insufficient.
+
+Each new match can help identify another advisor or student in the next round. For these later matches, each person’s training institution and end year must agree with a single graduate record in INSPIRE. The student’s AFT entry must name that particular advisor. If both records cover doctoral training, the advisor must have finished no later than the student. Missing or ambiguous evidence stops the match. The end of training may differ from the date a degree was awarded. Both sources have gaps, and inferred matches can be wrong.
 
 ### 1.9 Author Profile Preview
 

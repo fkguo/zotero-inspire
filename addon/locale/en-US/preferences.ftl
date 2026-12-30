@@ -3,6 +3,7 @@ pref-citekey = Use INSPIRE Citekey
 pref-extra-order = Field Order in Extra
 pref-arxiv-tag = arXiv Primary Category Tag
 pref-refs-panel = References Panel
+pref-connections-graph = Connections Graph
 pref-reader-history = Reader View Navigation
 pref-nofound = INSPIRE Record Not Found
 pref-latex-label = Abstract LaTeX:
@@ -71,6 +72,9 @@ pref-related-papers-max-results-desc = Maximum number of items displayed in the 
 
 pref-citation-graph-max-results-label = Citation graph papers to show:
 pref-citation-graph-max-results-desc = Maximum number of references and cited-by papers shown in the citation graph (default: 25).
+pref-academic-tree-supplement =
+    .label = Supplement Academic Tree with Academic Family Tree data
+pref-academic-tree-supplement-desc = Dashed arrows show additional training links from the local snapshot. For linked authors, the tree follows INSPIRE records up to the selected depth. Select All relationships and reload the tree.
 
 pref-keyboard-shortcuts-title = Keyboard Shortcuts
 pref-keyboard-shortcuts-desc = Navigate and interact with entries using keyboard

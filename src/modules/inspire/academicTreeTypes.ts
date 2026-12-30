@@ -19,6 +19,11 @@ export interface AcademicTreeNode {
   canonicalName?: string;
   educationYears?: Record<string, number>;
   recid?: string;
+  bai?: string;
+  orcid?: string;
+  /** Internal guards against restoring links filtered from public records. */
+  advisorsFiltered?: boolean;
+  studentsFiltered?: boolean;
   institution?: string;
   level: number;
 }
@@ -26,6 +31,7 @@ export interface AcademicTreeEdge {
   source: string;
   target: string;
   degreeTypes: string[];
+  familyTree?: { mentor: string; student: string };
 }
 export interface AcademicTreeGraph {
   rootId: string;
@@ -42,10 +48,21 @@ export interface AcademicStudentsPage {
   total: number;
   hasMore: boolean;
 }
+/** Missing keys require ordinary pagination. A null page is a retryable failure. */
+export type AcademicStudentsBatch = Map<string, AcademicStudentsPage | null>;
+export const ACADEMIC_BATCH_SIZE = 12;
 export interface AcademicTreeSource {
   hasProfile?(recid: string): boolean;
   hasStudentsPage?(recid: string, page: number): boolean;
   profile(recid: string, signal: AbortSignal): Promise<InspireAuthorProfile>;
+  profilesBatch?(
+    recids: string[],
+    signal: AbortSignal,
+  ): Promise<Map<string, InspireAuthorProfile>>;
+  studentsBatch?(
+    recids: string[],
+    signal: AbortSignal,
+  ): Promise<AcademicStudentsBatch>;
   students(
     recid: string,
     page: number,

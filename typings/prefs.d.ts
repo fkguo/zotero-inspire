@@ -27,6 +27,7 @@ declare namespace _ZoteroTypes {
       "related_papers_max_results": number;
       "citation_graph_max_results": number;
       "citation_graph_include_reviews": boolean;
+      "academic_tree_supplement": boolean;
       "external_token": string;
       "external_read_token": string;
       "latex_render_mode": string;

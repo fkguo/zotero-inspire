@@ -1,5 +1,7 @@
 // @vitest-environment jsdom
 import { describe, it, expect, vi, beforeEach, afterEach } from "vitest";
+import { getPref } from "../src/utils/prefs";
+import * as familyTree from "../src/modules/inspire/academicFamilyTree";
 import { CitationGraphDialog } from "../src/modules/inspire/panel/CitationGraphDialog";
 import { AcademicTreeView } from "../src/modules/inspire/panel/AcademicTreeView";
 
@@ -154,7 +156,350 @@ function open(onViewAuthorPapers = vi.fn()) {
   return onViewAuthorPapers;
 }
 
+const aftHeader = "# fixture\npid\tfamily\tgiven\tbai\torcid\tadvisors";
+
+function linkedFamily() {
+  const index = familyTree.parseFamilyTree(
+    aftHeader +
+      "\trecid\n" +
+      "11\tRoot\tRon\tRon.Root.1\t\t12\t1\n" +
+      "12\tMentor\tMary\tMary.Mentor.1\t\t-\t2\n" +
+      "13\tStudent\tSara\tSara.Student.1\t\t11\t3\n" +
+      "14\tUnlinked\tUma\t\t\t11\t-\n",
+  );
+  vi.spyOn(familyTree, "loadFamilyTree").mockResolvedValue(index);
+  vi.mocked(getPref).mockImplementation(
+    (key) => key === "academic_tree_supplement",
+  );
+  const people = [
+    { recid: "1", name: "Root, Ron", bai: "Ron.Root.1", advisors: [] },
+    {
+      recid: "2",
+      name: "Mentor, Mary",
+      bai: "Mary.Mentor.1",
+      advisors: [{ recid: "4", name: "Grand, Glen", degreeType: "phd" }],
+    },
+    {
+      recid: "3",
+      name: "Student, Sara",
+      bai: "Sara.Student.1",
+      advisors: [{ recid: "6", name: "Co, Cam", degreeType: "phd" }],
+    },
+    { recid: "4", name: "Grand, Glen", advisors: [] },
+    {
+      recid: "5",
+      name: "Peer, Peter",
+      advisors: [{ recid: "2", name: "Mentor, Mary", degreeType: "phd" }],
+    },
+    { recid: "6", name: "Co, Cam", advisors: [] },
+    {
+      recid: "7",
+      name: "Junior, Jane",
+      advisors: [{ recid: "3", name: "Student, Sara", degreeType: "master" }],
+    },
+  ];
+  fixture.profile.mockImplementation(async (id) => {
+    const person = people.find((p) => p.recid === id);
+    if (!person) throw Error("Unknown ID");
+    return person;
+  });
+  fixture.students.mockImplementation(async (id) => {
+    const profiles = people.filter((p) =>
+      p.advisors.some((a) => a.recid === id),
+    );
+    return { profiles, total: profiles.length, hasMore: false };
+  });
+}
+
 describe("Academic Tree window interactions", () => {
+  it("adds local links only after opt-in, handles a missing file, and keeps AFT IDs out of INSPIRE requests", async () => {
+    const read = vi
+      .fn()
+      .mockRejectedValueOnce(new Error("unavailable"))
+      .mockResolvedValue(
+        aftHeader +
+          "\n38090\tWu\tChien-Shiung\tChien.Shiung.Wu.1\t\t211\n211\tSegrè\tEmilio\t\t\t-\n",
+      );
+    Object.assign(Zotero, { File: { getContentsFromURLAsync: read } });
+    fixture.profile.mockResolvedValue({
+      recid: "1",
+      name: "Wu, Chien-Shiung",
+      bai: "Chien.Shiung.Wu.1",
+    });
+    fixture.students.mockResolvedValue({
+      profiles: [],
+      total: 0,
+      hasMore: false,
+    });
+    open();
+    await rootIs("1");
+    expect(read).not.toHaveBeenCalled();
+    expect(nameElement("aft:211")).toBeNull();
+    vi.mocked(getPref).mockImplementation(
+      (key) => key === "academic_tree_supplement",
+    );
+    click(button("academic-tree-refresh"));
+    await waitLoaded();
+    expect(doc.body.textContent).toContain("academic-tree-aft-error");
+    expect(nameElement("1")).toBeTruthy();
+    click(button("academic-tree-refresh"));
+    await waitLoaded();
+    expect(read).toHaveBeenCalledWith(
+      "chrome://zoteroinspire/content/academic-family-tree.tsv",
+      expect.anything(),
+    );
+    expect(nameElement("aft:211")).toBeTruthy();
+    expect(doc.body.textContent).toContain("academic-tree-aft-legend");
+    expect(doc.body.textContent).toContain("academic-tree-aft-graduate");
+    click(nameElement("aft:211"));
+    expect(button("academic-tree-reroot")).toBeUndefined();
+    click(button("academic-tree-aft-link"));
+    expect(Zotero.launchURL).toHaveBeenCalledWith(
+      "https://www.academictree.org/physics/peopleinfo.php?pid=211",
+    );
+    setSelect("academic-tree-degree", "phd");
+    await waitLoaded();
+    expect(nameElement("aft:211")).toBeNull();
+    setSelect("academic-tree-degree", "all");
+    await waitLoaded();
+    expect(nameElement("aft:211")).toBeTruthy();
+    expect(read).toHaveBeenCalledTimes(2);
+    expect(fixture.profile.mock.calls.every(([id]) => id === "1")).toBe(true);
+    expect(fixture.students.mock.calls.every(([id]) => id === "1")).toBe(true);
+  });
+  it("combines two nonempty lists and preserves the original links across refresh, filtering and opt-out", async () => {
+    const load = vi
+      .spyOn(familyTree, "loadFamilyTree")
+      .mockResolvedValue(
+        familyTree.parseFamilyTree(
+          aftHeader +
+            "\n" +
+            "62961\tBrown\tGerald Edward\tGerald.E.Brown.1\t\t16600,23835\n" +
+            "16600\tPeierls\tRudolf Ernst\tRudolph.Ernst.Peierls.1\t\t-\n" +
+            "23835\tBreit\tGregory\t\t\t-\n" +
+            "165553\tBertsch\tGeorge F.\t\t\t62961\n" +
+            "760165\tMeißner\tUlf-G.\t\t\t62961\n",
+        ),
+      );
+    const enabled = vi
+      .mocked(getPref)
+      .mockImplementation((key) => key === "academic_tree_supplement");
+    const center = {
+      recid: "1",
+      name: "Brown, Gerald Edward",
+      bai: "Gerald.E.Brown.1",
+      advisors: [
+        { recid: "2", name: "Peierls, Rudolph Ernst", degreeType: "phd" },
+      ],
+    };
+    const mentor = {
+      recid: "2",
+      name: "Peierls, Rudolph Ernst",
+      bai: "Rudolph.Ernst.Peierls.1",
+    };
+    const student = {
+      recid: "3",
+      name: "Ulf-G. Meissner",
+      canonicalName: "Meissner, Ulf-G.",
+      advisors: [{ recid: "1", name: center.name, degreeType: "phd" }],
+    };
+    fixture.profile.mockImplementation(async (id) =>
+      id === "1" ? center : mentor,
+    );
+    fixture.students.mockImplementation(async (id) => {
+      const profiles = id === "1" ? [student] : [];
+      return { profiles, total: profiles.length, hasMore: false };
+    });
+    open();
+    await rootIs("1");
+    setSelect("academic-tree-up", "1");
+    await waitLoaded();
+    setSelect("academic-tree-down", "1");
+    await waitLoaded();
+    const checkMerged = () => {
+      for (const pair of ["2|1", "1|3", "aft:23835|1", "1|aft:165553"])
+        expect(doc.querySelectorAll(`[data-edge-hit="${pair}"]`)).toHaveLength(
+          1,
+        );
+      expect(nameElement("aft:16600")).toBeNull(); // Peierls matched by BAI
+      expect(nameElement("aft:760165")).toBeNull(); // Meißner / Meissner, no shared ID
+      const branches = [...doc.querySelectorAll('path[data-source="1"]')];
+      expect(branches.at(-1)?.getAttribute("data-target")).toBe("3");
+      expect(
+        branches
+          .slice(0, -1)
+          .every((path) => path.hasAttribute("stroke-dasharray")),
+      ).toBe(true);
+      expect(
+        doc
+          .querySelector('[data-source="2"][data-target="1"]')
+          ?.hasAttribute("stroke-dasharray"),
+      ).toBe(false);
+      expect(
+        doc
+          .querySelector('[data-source="aft:23835"][data-target="1"]')
+          ?.hasAttribute("stroke-dasharray"),
+      ).toBe(true);
+    };
+    load.mockClear();
+    click(button("academic-tree-refresh"));
+    await waitLoaded();
+    expect(load).toHaveBeenCalledOnce();
+    checkMerged();
+    setSelect("academic-tree-degree", "phd");
+    await waitLoaded();
+    expect(nameElement("aft:23835")).toBeNull();
+    expect(nameElement("2")).toBeTruthy();
+    expect(load).toHaveBeenCalledOnce();
+    setSelect("academic-tree-degree", "all");
+    await waitLoaded();
+    checkMerged();
+    enabled.mockReturnValue(false);
+    click(button("academic-tree-refresh"));
+    await waitLoaded();
+    expect(doc.querySelector('[data-author-id^="aft:"]')).toBeNull();
+    expect(doc.querySelectorAll("[data-edge-hit]")).toHaveLength(2);
+  });
+  it("continues through locally linked authors to the chosen depth and restores manual branches on refresh and Back", async () => {
+    linkedFamily();
+    const sidebar = open();
+    await rootIs("1");
+    for (const id of ["2", "3", "4", "7", "aft:14"])
+      expect(nameElement(id)).toBeTruthy();
+    expect(nameElement("5")).toBeNull();
+    expect(nameElement("6")).toBeNull();
+    setSelect("academic-tree-up", "1");
+    await waitLoaded();
+    expect(nameElement("4")).toBeNull();
+    click(doc.querySelector('[data-author-id="2"] rect')!);
+    click(button("academic-tree-inspire"));
+    expect(Zotero.launchURL).toHaveBeenCalledWith(
+      "https://inspirehep.net/authors/2",
+    );
+    click(button("academic-tree-aft-link"));
+    expect(Zotero.launchURL).toHaveBeenCalledWith(
+      "https://www.academictree.org/physics/peopleinfo.php?pid=12",
+    );
+    click(button("academic-tree-expand-up"));
+    await waitLoaded();
+    expect(nameElement("4")).toBeTruthy();
+    click(button("academic-tree-expand-down"));
+    await waitLoaded();
+    const check = () => {
+      expect(
+        doc.querySelector('[data-author-id="2"]')?.getAttribute("aria-pressed"),
+      ).toBe("true");
+      for (const pair of ["4|2", "2|1", "2|5", "1|3", "3|7"]) {
+        expect(doc.querySelectorAll(`[data-edge-hit="${pair}"]`)).toHaveLength(
+          1,
+        );
+      }
+      expect(
+        doc
+          .querySelector('[data-source="2"][data-target="1"]')
+          ?.hasAttribute("stroke-dasharray"),
+      ).toBe(true);
+      expect(
+        doc
+          .querySelector('[data-source="2"][data-target="5"]')
+          ?.hasAttribute("stroke-dasharray"),
+      ).toBe(false);
+    };
+    check();
+    click(button("academic-tree-refresh"));
+    await waitLoaded();
+    check();
+    click(button("academic-tree-reroot"));
+    await rootIs("2");
+    expect(sidebar).toHaveBeenCalledWith(
+      expect.objectContaining({ recid: "2" }),
+    );
+    click(button("academic-tree-back"));
+    await rootIs("1");
+    check();
+    click(doc.querySelector('[data-author-id="3"] rect')!);
+    click(button("academic-tree-expand-up"));
+    await waitLoaded();
+    expect(nameElement("6")).toBeTruthy();
+    expect(fixture.search).not.toHaveBeenCalled();
+    for (const request of [fixture.profile, fixture.students])
+      expect(request.mock.calls.every(([id]) => /^[1-7]$/.test(id))).toBe(true);
+    vi.mocked(getPref).mockReturnValue(false);
+    click(button("academic-tree-refresh"));
+    await waitLoaded();
+    expect(doc.querySelectorAll("[data-author-id]")).toHaveLength(1);
+  });
+  it("cancels linked branch requests when switching graph modes and ignores late results", async () => {
+    linkedFamily();
+    const students = fixture.students.getMockImplementation()!;
+    let release!: (value: unknown) => void;
+    fixture.students.mockImplementation((id, ...args) =>
+      id === "3"
+        ? new Promise((resolve) => {
+            release = resolve;
+          })
+        : students(id, ...args),
+    );
+    open();
+    await vi.waitFor(() => expect(release).toBeDefined());
+    const signal = fixture.students.mock.calls.find(([id]) => id === "3")![2];
+    click(button("references-panel-citation-graph-title"));
+    expect(signal.aborted).toBe(true);
+    release({ profiles: [], total: 0, hasMore: false });
+    await new Promise((resolve) => setTimeout(resolve, 0));
+    click(button("academic-tree-title"));
+    expect(button("academic-tree-continue").hidden).toBe(false);
+    fixture.students.mockImplementation(students);
+    click(button("academic-tree-continue"));
+    await waitLoaded();
+    expect(nameElement("7")).toBeTruthy();
+    expect(
+      fixture.students.mock.calls.filter(([id]) => id === "1"),
+    ).toHaveLength(1);
+  });
+  it("expands linked ancestors once per batch and resets the batch after changing filters", async () => {
+    linkedFamily();
+    open();
+    await rootIs("1");
+    fixture.students.mockClear();
+    click(button("academic-tree-expand-ancestors"));
+    await waitLoaded();
+    expect(nameElement("5")).toBeTruthy();
+    expect(fixture.students.mock.calls.map(([id]) => id).sort()).toEqual([
+      "2",
+      "4",
+    ]);
+    click(button("academic-tree-collapse-ancestors"));
+    expect(nameElement("5")).toBeNull();
+    setSelect("academic-tree-degree", "phd");
+    await waitLoaded();
+    expect(nameElement("2")).toBeNull();
+    setSelect("academic-tree-degree", "all");
+    await waitLoaded();
+    click(button("academic-tree-expand-ancestors"));
+    await waitLoaded();
+    expect(nameElement("5")).toBeTruthy();
+  });
+  it("keeps the previous mixed tree on a linked refresh failure and retries with the same session", async () => {
+    linkedFamily();
+    open();
+    await rootIs("1");
+    const students = fixture.students.getMockImplementation()!;
+    fixture.students.mockImplementation(async (id, ...args) => {
+      if (id === "3") throw Error("503");
+      return students(id, ...args);
+    });
+    click(button("academic-tree-refresh"));
+    await waitLoaded();
+    expect(nameElement("7")).toBeTruthy();
+    expect(button("academic-tree-retry").hidden).toBe(false);
+    fixture.students.mockClear().mockImplementation(students);
+    click(button("academic-tree-retry"));
+    await waitLoaded();
+    expect(fixture.students.mock.calls.map(([id]) => id)).toEqual(["3"]);
+    expect(nameElement("7")).toBeTruthy();
+    expect(button("academic-tree-retry").hidden).toBe(true);
+  });
   it("switches surname/year order without fetching and restores the mode on Back", async () => {
     const children = [
       {

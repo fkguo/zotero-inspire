@@ -50,6 +50,8 @@ export interface InspireAuthorProfile {
   homepageUrl?: string;
   emails?: string[];
   status?: string;
+  /** Some advisor entries were withheld or unusable. Do not infer those links. */
+  advisorsFiltered?: boolean;
   advisors?: Array<{ name: string; degreeType?: string; recid?: string }>;
 }
 

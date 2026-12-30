@@ -1,7 +1,7 @@
 import type { InspireAuthorMetadata } from "./apiTypes";
 import type { InspireAuthorProfile } from "./types";
 
-export const AUTHOR_PROFILE_VERSION = 2;
+export const AUTHOR_PROFILE_VERSION = 3;
 
 export function parseAuthorProfile(
   metadata: InspireAuthorMetadata | undefined,
@@ -75,7 +75,8 @@ export function parseAuthorProfile(
     }
   }
 
-  if (Array.isArray(metadata.advisors)) {
+  // Keep only public links and a completeness flag, never hidden identities.
+  if (Array.isArray(metadata.advisors) && metadata.advisors.length) {
     profile.advisors = metadata.advisors
       .filter((advisor) => !advisor.hidden)
       .map((advisor) => {
@@ -95,6 +96,8 @@ export function parseAuthorProfile(
         };
       })
       .filter((advisor: any) => advisor.name);
+    if (profile.advisors.length !== metadata.advisors.length)
+      profile.advisorsFiltered = true;
   }
 
   if (metadata.status) {

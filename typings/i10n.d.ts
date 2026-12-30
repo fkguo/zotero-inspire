@@ -3,6 +3,11 @@
 /* eslint-disable */
 // @ts-nocheck
 export type FluentMessageId =
+  | 'academic-tree-aft-error'
+  | 'academic-tree-aft-graduate'
+  | 'academic-tree-aft-legend'
+  | 'academic-tree-aft-link'
+  | 'academic-tree-aft-person'
   | 'academic-tree-all'
   | 'academic-tree-bachelor'
   | 'academic-tree-back'
@@ -481,6 +486,8 @@ export type FluentMessageId =
   | 'pdf-annotate-no-text-layer'
   | 'pdf-annotate-not-found'
   | 'pdf-annotate-parse-success'
+  | 'pref-academic-tree-supplement'
+  | 'pref-academic-tree-supplement-desc'
   | 'pref-arxiv-browser'
   | 'pref-arxiv-browser-abstracts'
   | 'pref-arxiv-browser-default-subscription'
@@ -516,6 +523,7 @@ export type FluentMessageId =
   | 'pref-collab-tag-template-desc'
   | 'pref-collab-tag-template-label'
   | 'pref-collab-tags'
+  | 'pref-connections-graph'
   | 'pref-dev'
   | 'pref-dev-panel-layout'
   | 'pref-dev-panel-layout-desc'

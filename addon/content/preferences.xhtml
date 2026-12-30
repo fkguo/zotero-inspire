@@ -71,6 +71,11 @@
     type="int"
   />
   <preference
+    id="pref-academic_tree_supplement"
+    name="__prefsPrefix__.academic_tree_supplement"
+    type="bool"
+  />
+  <preference
     id="pref-search_history_days"
     name="__prefsPrefix__.search_history_days"
     type="int"
@@ -526,25 +531,6 @@
         ></html:p>
       </vbox>
     </vbox>
-    <vbox class="zinspire-pref-row" style="margin-top: 8px">
-      <hbox align="center">
-        <label data-l10n-id="pref-citation-graph-max-results-label" />
-        <html:input
-          type="number"
-          id="zotero-prefpane-__addonRef__-citation_graph_max_results"
-          preference="extensions.zotero.inspiremeta.citation_graph_max_results"
-          value="25"
-          min="5"
-          max="200"
-          class="zinspire-pref-input"
-          style="width: 60px; margin-left: 8px"
-        />
-      </hbox>
-      <html:p
-        class="zinspire-pref-desc"
-        data-l10n-id="pref-citation-graph-max-results-desc"
-      ></html:p>
-    </vbox>
     <vbox class="zinspire-pref-row" style="margin-top: 12px">
       <html:h4
         style="margin: 4px 0"
@@ -634,6 +620,44 @@
       <html:p
         class="zinspire-pref-desc"
         data-l10n-id="pref-pdf-force-mapping-desc"
+      ></html:p>
+    </vbox>
+  </vbox>
+
+  <!-- Connections Graph -->
+  <vbox class="zinspire-pref-section">
+    <html:h3
+      class="zinspire-pref-title"
+      data-l10n-id="pref-connections-graph"
+    ></html:h3>
+    <vbox class="zinspire-pref-row">
+      <hbox align="center">
+        <label data-l10n-id="pref-citation-graph-max-results-label" />
+        <html:input
+          type="number"
+          id="zotero-prefpane-__addonRef__-citation_graph_max_results"
+          preference="extensions.zotero.inspiremeta.citation_graph_max_results"
+          value="25"
+          min="5"
+          max="200"
+          class="zinspire-pref-input"
+          style="width: 60px; margin-left: 8px"
+        />
+      </hbox>
+      <html:p
+        class="zinspire-pref-desc"
+        data-l10n-id="pref-citation-graph-max-results-desc"
+      ></html:p>
+    </vbox>
+    <vbox class="zinspire-pref-row" style="margin-top: 8px">
+      <checkbox
+        id="zotero-prefpane-__addonRef__-academic_tree_supplement"
+        preference="extensions.zotero.inspiremeta.academic_tree_supplement"
+        data-l10n-id="pref-academic-tree-supplement"
+      />
+      <html:p
+        class="zinspire-pref-desc"
+        data-l10n-id="pref-academic-tree-supplement-desc"
       ></html:p>
     </vbox>
   </vbox>

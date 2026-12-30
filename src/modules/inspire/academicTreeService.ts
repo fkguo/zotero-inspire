@@ -9,9 +9,11 @@ import type {
   AcademicTreeSource,
   AcademicDirection,
   AcademicDegreeFilter,
+  AcademicStudentsBatch,
   AcademicTreeNode,
 } from "./academicTreeTypes";
 import {
+  ACADEMIC_BATCH_SIZE,
   ACADEMIC_TREE_MAX_ANCESTOR_DEPTH,
   ACADEMIC_TREE_MAX_DESCENDANT_DEPTH,
   ACADEMIC_TREE_MAX_NODES,
@@ -25,6 +27,8 @@ export interface AcademicTreeOptions {
   upDepth: number;
   downDepth: number;
   maxNodes: number;
+  /** One budget across the initial traversal and any linked AFT branches. */
+  requestCount?: { value: number };
   degreeFilter?: AcademicDegreeFilter;
   signal: AbortSignal;
   source?: AcademicTreeSource;
@@ -119,6 +123,12 @@ export async function buildAcademicTree(
       if (profile) {
         existing.name = profile.name;
         existing.canonicalName = profile.canonicalName;
+        if (profile.bai) existing.bai = profile.bai;
+        else delete existing.bai;
+        if (profile.orcid) existing.orcid = profile.orcid;
+        else delete existing.orcid;
+        if (profile.advisorsFiltered) existing.advisorsFiltered = true;
+        else delete existing.advisorsFiltered;
         if (profile.positions)
           existing.educationYears = academicEducationYears(profile);
         existing.institution = profile.currentPosition?.institution;
@@ -143,6 +153,9 @@ export async function buildAcademicTree(
         ? academicEducationYears(profile)
         : undefined,
       recid: /^\d+$/.test(id) ? id : undefined,
+      ...(profile?.bai ? { bai: profile.bai } : {}),
+      ...(profile?.orcid ? { orcid: profile.orcid } : {}),
+      ...(profile?.advisorsFiltered ? { advisorsFiltered: true } : {}),
       institution: profile?.currentPosition?.institution,
       level,
     };
@@ -197,11 +210,12 @@ export async function buildAcademicTree(
         enqueue(task.id, task.direction, task.remaining ?? 1);
   };
   enqueueExpansions();
-  let requests = 0;
+  const requestLimit = 500;
+  const requests = options.requestCount ?? { value: 0 };
   const budget = (cached = false, limitGraph = true) => {
     checkAcademicAbort(signal);
     if (cached) return true;
-    if (++requests > 500) {
+    if (++requests.value > requestLimit) {
       if (limitGraph) graph.limited = true;
       return false;
     }
@@ -215,7 +229,7 @@ export async function buildAcademicTree(
     );
     if (empty) graph.empty[direction].push(id);
   };
-  const expand = async (task: Task) => {
+  const expand = async (task: Task, batch: AcademicStudentsBatch) => {
     const { id, direction, remaining } = task;
     graph.failures = graph.failures.filter(
       (f) => f.id !== id || f.direction !== direction,
@@ -243,12 +257,20 @@ export async function buildAcademicTree(
             if (advisor.recid) enqueue(mentorId, direction, remaining - 1);
           }
         }
-        if (!graph.limited) mark(direction, id, !advisors.length);
+        if (!graph.limited)
+          mark(direction, id, !advisors.length && !profile.advisorsFiltered);
       } else {
         let found = false;
+        let filtered = false;
+        const first = batch.get(id);
+        if (first === null) {
+          graph.failures.push({ id, direction });
+          return;
+        }
         for (let page = 1; page <= 40; page++) {
-          if (!budget(source.hasStudentsPage?.(id, page))) return;
-          const result = await source.students(id, page, signal);
+          const prepared = page === 1 ? first : undefined;
+          if (!prepared && !budget(source.hasStudentsPage?.(id, page))) return;
+          const result = prepared ?? (await source.students(id, page, signal));
           checkAcademicAbort(signal);
           for (const student of result.profiles) {
             // Reverse search is only a candidate list: verify the actual public link.
@@ -257,7 +279,10 @@ export async function buildAcademicTree(
                 a.recid === id &&
                 matchesAcademicDegree(a.degreeType, degreeFilter),
             );
-            if (!relations.length) continue;
+            if (!relations.length) {
+              if (degreeFilter === "all") filtered = true;
+              continue;
+            }
             found = true;
             if (!addNode(student.recid, student.name, node.level + 1, student))
               continue;
@@ -276,7 +301,15 @@ export async function buildAcademicTree(
             }
           }
           if (!result.hasMore) {
-            if (!graph.limited) mark(direction, id, !found);
+            if (!graph.limited) {
+              if (filtered) node.studentsFiltered = true;
+              else delete node.studentsFiltered;
+              mark(
+                direction,
+                id,
+                !found && (degreeFilter !== "all" || result.total === 0),
+              );
+            }
             return;
           }
           if (nodes.size >= maxNodes) {
@@ -291,58 +324,104 @@ export async function buildAcademicTree(
       graph.failures.push({ id, direction });
     }
   };
+  // Fetch at most three unions at once. Results are consumed in traversal
+  // order, so a fast response cannot jump ahead of an earlier family.
+  const prepare = async (tasks: Task[]): Promise<AcademicStudentsBatch> => {
+    const batch: AcademicStudentsBatch = new Map();
+    if (!source.studentsBatch) return batch;
+    const ids = tasks
+      .filter(
+        ({ direction, id }) =>
+          direction === "down" && !source.hasStudentsPage?.(id, 1),
+      )
+      .map(({ id }) => id);
+    const pending: Promise<AcademicStudentsBatch>[] = [];
+    for (let i = 0; i + 1 < ids.length; i += ACADEMIC_BATCH_SIZE) {
+      if (requests.value >= requestLimit || !budget()) break;
+      const group = ids.slice(i, i + ACADEMIC_BATCH_SIZE);
+      pending.push(source.studentsBatch(group, signal));
+    }
+    for (const pages of await Promise.all(pending))
+      for (const [id, page] of pages) batch.set(id, page);
+    return batch;
+  };
   publish();
   while (queue.length) {
     checkAcademicAbort(signal);
     const layer = queue;
     queue = [];
     queued.clear();
-    for (let offset = 0; offset < layer.length; offset += 3) {
-      await Promise.all(layer.slice(offset, offset + 3).map(expand));
-      publish();
-      checkAcademicAbort(signal);
-      enqueueExpansions();
-      if (graph.limited) {
-        queue = [];
-        break;
+    const window = source.studentsBatch ? 3 * ACADEMIC_BATCH_SIZE : 3;
+    for (let offset = 0; offset < layer.length; offset += window) {
+      const tasks = layer.slice(offset, offset + window);
+      const batch = await prepare(tasks);
+      for (let i = 0; i < tasks.length; i += 3) {
+        checkAcademicAbort(signal);
+        const group = tasks.slice(i, i + 3);
+        await Promise.all(group.map((task) => expand(task, batch)));
+        if (
+          graph.limited ||
+          i + 3 >= tasks.length ||
+          group.some((task) => task.direction === "up" || !batch.has(task.id))
+        )
+          publish();
+        checkAcademicAbort(signal);
+        enqueueExpansions();
+        if (graph.limited) break;
       }
+      if (graph.limited) break;
     }
     if (graph.limited) break;
   }
   if (options.hydrateProfiles) {
     const existingIds = new Set(options.existing?.nodes.map((node) => node.id));
     const failedProfiles = new Set(options.existing?.profileFailures);
+    // A failed upward expansion has already tried this profile. Keep a
+    // single retryable branch failure instead of immediately trying it again.
+    const failedUp = new Set(
+      graph.failures.filter((f) => f.direction === "up").map((f) => f.id),
+    );
     const missing = [...nodes.values()].filter(
       (node) =>
         node.recid &&
+        !failedUp.has(node.id) &&
         !profiles.has(node.id) &&
         (!existingIds.has(node.id) || failedProfiles.has(node.id)),
     );
-    for (let offset = 0; offset < missing.length; offset += 3) {
-      checkAcademicAbort(signal);
-      await Promise.all(
-        missing.slice(offset, offset + 3).map(async (node) => {
-          if (!budget(source.hasProfile?.(node.recid!), false)) {
-            graph.profileFailures!.push(node.id);
-            return;
-          }
-          try {
-            const profile = await source.profile(node.recid!, signal);
-            checkAcademicAbort(signal);
-            addNode(node.id, profile.name, node.level, profile);
-          } catch {
-            checkAcademicAbort(signal);
-            graph.profileFailures!.push(node.id);
-          }
-        }),
-      );
-      publish();
-      if (requests > 500) {
-        graph.profileFailures!.push(
-          ...missing.slice(offset + 3).map((node) => node.id),
-        );
-        break;
+    const size = source.profilesBatch ? ACADEMIC_BATCH_SIZE : 1;
+    const hydrate = async (group: AcademicTreeNode[]) => {
+      const ids = group.map((node) => node.id);
+      const cached = ids.every((id) => source.hasProfile?.(id));
+      if (!budget(cached, false))
+        return new Map<string, InspireAuthorProfile>();
+      try {
+        if (source.profilesBatch && ids.length > 1)
+          return await source.profilesBatch(ids, signal);
+        return new Map([[ids[0], await source.profile(ids[0], signal)]]);
+      } catch {
+        checkAcademicAbort(signal);
+        return new Map<string, InspireAuthorProfile>();
       }
+    };
+    for (let offset = 0; offset < missing.length; offset += 3 * size) {
+      const groups = [];
+      for (
+        let i = offset;
+        i < Math.min(offset + 3 * size, missing.length);
+        i += size
+      )
+        groups.push(missing.slice(i, i + size));
+      const results = await Promise.all(groups.map(hydrate));
+      checkAcademicAbort(signal);
+      for (const [i, group] of groups.entries()) {
+        for (const node of group) {
+          const profile = results[i].get(node.id);
+          if (profile?.recid === node.id)
+            addNode(node.id, profile.name, node.level, profile);
+          else graph.profileFailures!.push(node.id);
+        }
+      }
+      publish();
     }
   }
   publish();

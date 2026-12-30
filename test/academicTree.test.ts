@@ -378,6 +378,40 @@ describe("academic tree traversal", () => {
     expect(graph.empty.up).not.toContain("9");
     expect(graph.empty.down).toContain("1");
   });
+  it("tries a failed advisor only once per load, then hydrates it on retry", async () => {
+    const root = { ...person(1, [advisor(2)]), bai: "Root.1" };
+    const source = sourceFor([root, { ...person(2), orcid: "0000-0001" }]);
+    vi.mocked(source.profile).mockRejectedValueOnce(new Error("503"));
+    const options = { ...opts(source), downDepth: 0, hydrateProfiles: true };
+    const graph = await buildAcademicTree(root, options);
+    expect(source.profile).toHaveBeenCalledTimes(1);
+    expect(graph.failures).toEqual([{ id: "2", direction: "up" }]);
+    expect(graph.profileFailures).toEqual([]);
+    const retry = await buildAcademicTree(root, options);
+    expect(source.profile).toHaveBeenCalledTimes(2);
+    expect(retry.failures).toEqual([]);
+    expect(retry.nodes[0].bai).toBe("Root.1");
+    expect(retry.nodes[1].orcid).toBe("0000-0001");
+  });
+  it("charges union searches and ordinary pagination against the same budget", async () => {
+    const root = person(1);
+    const children = Array.from({ length: 550 }, (_, i) =>
+      person(i + 2, [advisor(1)]),
+    );
+    const source = sourceFor([root, ...children]);
+    source.studentsBatch = vi.fn(async () => new Map());
+    const graph = await buildAcademicTree(root, {
+      ...opts(source),
+      upDepth: 0,
+      maxNodes: 1000,
+    });
+    expect(graph.limited).toBe(true);
+    expect(source.studentsBatch).toHaveBeenCalled();
+    expect(
+      vi.mocked(source.studentsBatch).mock.calls.length +
+        vi.mocked(source.students).mock.calls.length,
+    ).toBe(500);
+  });
   it("aborts further traversal while leaving emitted partial results usable", async () => {
     const controller = new AbortController();
     let partial: AcademicTreeGraph | undefined;

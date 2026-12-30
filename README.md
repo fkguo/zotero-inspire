@@ -265,7 +265,9 @@ Open **Academic Tree** from an author preview card or the **Author Papers** prof
 
 **Set as center** makes the selected person the center. **Refresh from INSPIRE** fetches the current tree again; **Retry** appears after failures and **Continue loading** after **Stop**.
 
-Relationships come from **public INSPIRE author records**; arrows point from advisor to student. Dashed cards have no linked author record and cannot be expanded. A missing record does not mean there is no relationship.
+Arrows point from advisor to student. By default, the tree uses **public INSPIRE author records**. The plugin requests several branches together and checks each student’s advisor IDs. Dashed cards have no linked INSPIRE record.
+
+Enable **Supplement Academic Tree with Academic Family Tree data** under **Preferences → Connections Graph**, select **All relationships**, and reload the tree. Dashed arrows identify additional advisors and students from a local [Academic Family Tree snapshot](https://doi.org/10.5281/zenodo.19739198). For people with a verified INSPIRE ID, the tree continues through their INSPIRE records up to the selected depth. The plugin reads these IDs locally. For authors without a shared identifier, the index can use a matching name and a known advisor or student in both sources. To follow a match farther along the tree, the index also checks each person’s graduate institution and training end year. Each advisor–student pair appears once, with INSPIRE’s degree information where available. Select a card and choose **Open Academic Family Tree** to check the [source and coverage](docs/FEATURES_REFERENCE.md#academic-tree).
 
 ### Search INSPIRE
 
@@ -500,6 +502,11 @@ Access via `Tools` → `Add-ons` → `INSPIRE Metadata Updater` → `Preferences
 | **Fuzzy citation detection**          | For PDFs with broken text layers                                                                                                               |
 | **Reuse Zotero 10 citation analysis** | Background reuse of completed Zotero 10.0 results; restart required                                                                            |
 | **Abstract LaTeX mode**               | KaTeX (full rendering, default) or Unicode                                                                                                     |
+
+**Connections Graph** settings
+
+- **Citation graph papers to show** sets the limit for each side of the graph (5–200 papers, default 25).
+- **Supplement Academic Tree with Academic Family Tree data** is off by default. See [Academic Tree](#explore-academic-tree-new-in-320) for coverage and usage.
 
 **arXiv Browser** section and related options:
 

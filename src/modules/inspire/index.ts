@@ -479,6 +479,15 @@ export {
 } from "./funding";
 
 export * from "./academicTreeTypes";
+export {
+  loadFamilyTree,
+  supplementFamilyTree,
+  inspireTreeOnly,
+} from "./academicFamilyTree";
+export {
+  extendFamilyTree,
+  connectedAcademicTree,
+} from "./academicTreeFamilyExpansion";
 export { buildAcademicTree, clampAcademicDepth } from "./academicTreeService";
 export {
   academicTreeSource,
@@ -500,7 +509,11 @@ export {
   type AcademicTreeViewState,
 } from "./academicTreeExploration";
 
-export { fetchAuthorRecord, retainAuthorRecord } from "./authorProfileRecords";
+export {
+  fetchAuthorRecord,
+  fetchAuthorRecordBatch,
+  retainAuthorRecord,
+} from "./authorProfileRecords";
 export {
   registerInspireReaderTabMenu,
   unregisterInspireReaderTabMenu,

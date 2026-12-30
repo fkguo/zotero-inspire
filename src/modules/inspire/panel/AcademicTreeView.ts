@@ -11,6 +11,18 @@ import {
   type AuthorPreviewCallbacks,
 } from "./AuthorPreviewController";
 import { getString } from "../../../utils/locale";
+import { getPref } from "../../../utils/prefs";
+import {
+  AFT_CREDIT,
+  familyTreePid,
+  hasFamilyTreeLinks,
+  inspireTreeOnly,
+  loadFamilyTree,
+} from "../academicFamilyTree";
+import {
+  connectedAcademicTree,
+  extendFamilyTree,
+} from "../academicTreeFamilyExpansion";
 import type { FluentMessageId } from "../../../../typings/i10n";
 import type { AuthorSearchInfo, InspireAuthorProfile } from "../types";
 import {
@@ -90,6 +102,7 @@ export class AcademicTreeView {
   private authorPreview: AuthorPreviewController;
   private status: HTMLDivElement;
   private details: HTMLDivElement;
+  private note: HTMLDivElement;
   private actions: HTMLDivElement;
   private candidates: HTMLDivElement;
   private searchInput: HTMLInputElement;
@@ -399,6 +412,7 @@ export class AcademicTreeView {
     this.details.textContent = getString("academic-tree-canvas-help");
     this.actions = this.row();
     const note = doc.createElement("div");
+    this.note = note;
     note.textContent = getString("academic-tree-legend");
     note.title = getString("academic-tree-source-note");
     note.style.cssText =
@@ -719,7 +733,8 @@ export class AcademicTreeView {
             expansion,
             batch: !!batch,
             anchorId: anchor?.id,
-            existing: expansion ? this.graph : undefined,
+            existing:
+              expansion && this.graph ? inspireTreeOnly(this.graph) : undefined,
             refresh: mode === "refresh",
             expansions:
               mode === "refresh" && this.graph
@@ -752,7 +767,13 @@ export class AcademicTreeView {
       this.status.textContent = getString("academic-tree-load-error");
       return;
     }
-    const keepGraph = operation.refresh || mode === "resume";
+    // A linked person may be reachable only through an AFT edge. Publishing
+    // the intermediate INSPIRE graph would lose the selection and path.
+    const mixed = !!this.graph && hasFamilyTreeLinks(this.graph);
+    const keepGraph =
+      operation.refresh ||
+      mode === "resume" ||
+      (!!operation.expansion && mixed);
     const viewport = this.graph ? this.canvas.captureViewport() : undefined;
     this.abort = controller;
     const seq = ++this.sequence;
@@ -760,8 +781,10 @@ export class AcademicTreeView {
     this.recovery = undefined;
     this.updateLoadControls();
     this.more.hidden = true;
-    if (!keepGraph) this.actions.replaceChildren();
+    if (!keepGraph || operation.expansion) this.actions.replaceChildren();
     if (!operation.expansion && !keepGraph) {
+      // Changing depth or degree starts a new set of expanded branches.
+      this.tools.state.ancestorStudents = undefined;
       this.graph = undefined;
       this.selected = undefined;
       this.canvas.clear();
@@ -778,7 +801,9 @@ export class AcademicTreeView {
         controller.signal,
       );
       if (!current()) return;
-      const graph = await buildAcademicTree(profile, {
+      const requestCount = { value: 0 };
+      let graph = await buildAcademicTree(profile, {
+        requestCount,
         upDepth: operation.batch
           ? 0
           : operation.expansion
@@ -796,25 +821,87 @@ export class AcademicTreeView {
         source: operation.source,
         hydrateProfiles: true,
         signal: controller.signal,
-        onProgress: (graph) => {
-          if (!current() || keepGraph) return;
-          if (!operation.expansion) this.root = profile;
-          this.selected ||= graph.rootId;
-          this.graph = graph;
-          this.renderGraph();
-          this.updateStatus(true);
-        },
+        onProgress: keepGraph
+          ? undefined
+          : (graph) => {
+              if (!current()) return;
+              if (!operation.expansion) this.root = profile;
+              this.selected ||= graph.rootId;
+              this.graph = graph;
+              this.renderGraph();
+              this.updateStatus(true);
+            },
       });
       if (!current()) return;
+      let supplementFailed = false;
+      if (
+        this.degree.value === "all" &&
+        (graph.expanded.up.length || graph.expanded.down.length) &&
+        getPref("academic_tree_supplement") === true
+      ) {
+        const index = await loadFamilyTree().catch(() => undefined);
+        if (!current()) return;
+        if (index) {
+          graph = await extendFamilyTree(graph, index, {
+            root: profile,
+            requestCount,
+            upDepth: Number(this.up.value),
+            downDepth: Number(this.down.value),
+            maxNodes: this.limit,
+            source: operation.source,
+            signal: controller.signal,
+            expansions: operation.expansions,
+          });
+          if (!current()) return;
+        } else {
+          supplementFailed = true;
+          graph = connectedAcademicTree(graph);
+        }
+      } else if (operation.existing) graph = connectedAcademicTree(graph);
       const failures =
         graph.failures.length + (graph.profileFailures?.length || 0);
-      if (failures) this.recovery = "retry";
-      // A failed refresh must not replace the previously usable tree with an incomplete one.
-      if (operation.refresh && failures && this.graph) {
+      if (failures || supplementFailed) this.recovery = "retry";
+      // Count failures after expanding linked people. Keep a usable graph if
+      // a refresh fails or if the local links that connect it are unavailable.
+      if (
+        this.graph &&
+        ((operation.refresh && failures) ||
+          (keepGraph && mixed && supplementFailed))
+      ) {
         this.status.textContent = getString("academic-tree-refresh-error", {
-          args: { count: failures },
+          args: { count: failures + Number(supplementFailed) },
         });
         return;
+      }
+      const state = this.tools.state;
+      const previousBatch = state.ancestorStudents;
+      if (previousBatch) {
+        const present = new Set(graph.nodes.map((node) => node.id));
+        const anchors = previousBatch.anchors.filter((id) => present.has(id));
+        state.ancestorStudents = anchors.length
+          ? { ...previousBatch, anchors }
+          : undefined;
+      }
+      if (operation.expansion && !operation.batch && operation.anchorId) {
+        const id = operation.anchorId;
+        if (operation.expansion === "down") {
+          state.collapsed = state.collapsed.filter((key) => key !== id);
+          const batch = state.ancestorStudents;
+          if (batch && !batch.open && batch.anchors.includes(id))
+            state.ancestorStudents = { ...batch, open: true };
+        } else if (
+          !state.showCoAdvisors &&
+          (familyTreePid(graph, id) ||
+            (this.graph && familyTreePid(this.graph, id)))
+        ) {
+          // The other advisors of a linked student are normally hidden.
+          // An explicit request for them must reveal the resulting branch.
+          const primary = academicPrimaryLineage(graph);
+          if (
+            graph.edges.some((e) => e.target === id && !primary.has(e.source))
+          )
+            this.tools.restore({ ...state, showCoAdvisors: true });
+        }
       }
       if (!operation.expansion) {
         this.root = profile;
@@ -831,6 +918,8 @@ export class AcademicTreeView {
       this.renderGraph();
       if (keepGraph && viewport) this.canvas.restoreViewport(viewport);
       this.updateStatus(false);
+      if (supplementFailed)
+        this.status.textContent += " · " + getString("academic-tree-aft-error");
     } catch {
       if (!current()) return;
       this.recovery = "retry";
@@ -859,6 +948,12 @@ export class AcademicTreeView {
         return;
       }
     }
+    const mixed = hasFamilyTreeLinks(visible);
+    this.note.textContent =
+      getString("academic-tree-legend") +
+      (mixed ? " " + getString("academic-tree-aft-legend") : "");
+    this.note.title =
+      getString("academic-tree-source-note") + (mixed ? "\n" + AFT_CREDIT : "");
     this.tools.sync(this.graph, this.busy);
     this.canvas.render(
       visible,
@@ -922,7 +1017,14 @@ export class AcademicTreeView {
   private describe(node: AcademicTreeNode) {
     const lines = [node.name];
     if (node.institution) lines.push(node.institution);
-    if (!node.recid) lines.push(getString("academic-tree-unlinked"));
+    if (!node.recid)
+      lines.push(
+        getString(
+          node.id.startsWith("aft:")
+            ? "academic-tree-aft-person"
+            : "academic-tree-unlinked",
+        ),
+      );
     if (this.graph) {
       for (const edge of this.graph.edges.filter(
         (edge) => edge.target === node.id,
@@ -953,7 +1055,17 @@ export class AcademicTreeView {
     this.details.textContent = this.describe(node);
     this.actions.replaceChildren();
     if (this.graph) this.renderGraph();
-    if (!node.recid || this.busy) return;
+    if (this.busy) return;
+    const pid = this.graph && familyTreePid(this.graph, node.id);
+    if (pid)
+      this.actions.append(
+        this.button("academic-tree-aft-link", () =>
+          Zotero.launchURL(
+            `https://www.academictree.org/physics/peopleinfo.php?pid=${pid}`,
+          ),
+        ),
+      );
+    if (!node.recid) return;
     const expandUp = this.button(
       "academic-tree-expand-up",
       () => void this.load("up"),

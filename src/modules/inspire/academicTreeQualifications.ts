@@ -20,6 +20,7 @@ export function academicDegreeLabel(
   degree: string,
   translate: (key: FluentMessageId) => string,
 ) {
+  if (degree === "aft-graduate") return translate("academic-tree-aft-graduate");
   const key = Object.hasOwn(
     ACADEMIC_QUALIFICATIONS,
     normalizeAcademicDegree(degree),

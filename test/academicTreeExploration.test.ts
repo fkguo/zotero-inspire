@@ -1,5 +1,6 @@
 // @vitest-environment jsdom
 import { beforeEach, afterEach, describe, expect, it, vi } from "vitest";
+import { AFT_CREDIT } from "../src/modules/inspire/academicFamilyTree";
 import {
   academicReachable,
   academicPrimaryLineage,
@@ -231,6 +232,120 @@ describe("academic tree exports", () => {
     canvas.dispose();
     vi.restoreAllMocks();
     vi.unstubAllGlobals();
+  });
+  it("credits only exported Family Tree links and omits matching identifiers", async () => {
+    const mixed = graph();
+    Object.assign(mixed.nodes[1], {
+      bai: "Root.1",
+      orcid: "matching-only",
+      advisorsFiltered: true,
+      studentsFiltered: true,
+    });
+    mixed.nodes.push({ id: "aft:456", name: "Student", level: 1 });
+    mixed.edges.push({
+      source: "r",
+      target: "aft:456",
+      degreeTypes: ["aft-graduate"],
+      familyTree: { mentor: "123", student: "456" },
+    });
+    const hidden = { ...state(), collapsed: ["r"] };
+    const projected = projectAcademicTree(mixed, hidden);
+    await exportAcademicTree(
+      document,
+      projected,
+      canvas,
+      hidden,
+      {},
+      "json",
+      false,
+    );
+    const plain = JSON.parse(saved.mock.calls[0][1]);
+    expect(plain.source).toBe("https://inspirehep.net");
+    expect(plain).not.toHaveProperty("familyTreeSource");
+    expect(plain.graph.nodes.find((n: { id: string }) => n.id === "r")).toEqual(
+      {
+        id: "r",
+        name: "r",
+        level: 0,
+      },
+    );
+    expect(academicTreeCSV(projected).split("\r\n")[0].split(",")).toHaveLength(
+      9,
+    );
+    await exportAcademicTree(document, mixed, canvas, hidden, {}, "json", true);
+    const json = JSON.parse(saved.mock.calls[1][1]);
+    expect(json.familyTreeSource).toBe(AFT_CREDIT);
+    expect(json.graph.edges.at(-1).familyTree).toEqual({
+      mentor: "123",
+      student: "456",
+    });
+    expect(saved.mock.calls[1][1]).not.toMatch(
+      /Root\.1|matching-only|advisorsFiltered|studentsFiltered/,
+    );
+    expect(mixed.nodes[1].bai).toBe("Root.1");
+    const csv = academicTreeCSV(mixed);
+    expect(csv).toContain('"source_credit","aft_mentor_pid","aft_student_pid"');
+    expect(csv).toContain(
+      '"person","aft:456","Student","","","","","","{}","' + AFT_CREDIT + '"',
+    );
+    expect(csv).toContain(
+      '"r","aft:456","aft-graduate","","","' + AFT_CREDIT + '","123","456"',
+    );
+    expect(csv).toContain('"a","r","phd","","","https://inspirehep.net","",""');
+  });
+  it("dashes supplementary links and reserves space for the full credit on narrow exports", () => {
+    const mixed = graph();
+    mixed.nodes = mixed.nodes.slice(0, 2);
+    mixed.edges = [{ source: "a", target: "r", degreeTypes: ["aft-graduate"] }];
+    canvas.render(mixed);
+    const plain = canvas.exportSVG(true);
+    expect(plain.svg).not.toContain("Academic Family Tree");
+    const linked = {
+      ...mixed,
+      edges: [
+        { ...mixed.edges[0], familyTree: { mentor: "123", student: "456" } },
+      ],
+    };
+    canvas.render(linked, "r");
+    for (const selector of [
+      'path[data-source="a"]',
+      '[data-edge-highlight="a|r"] path:last-child',
+    ]) {
+      expect(
+        canvas.element
+          .querySelector(selector)
+          ?.getAttribute("stroke-dasharray"),
+      ).toBe("5 3");
+    }
+    expect(
+      canvas.element
+        .querySelector('[data-edge-hit="a|r"]')
+        ?.hasAttribute("stroke-dasharray"),
+    ).toBe(false);
+    const picture = canvas.exportSVG(true);
+    const parsed = new DOMParser().parseFromString(
+      picture.svg,
+      "image/svg+xml",
+    );
+    expect(
+      parsed
+        .querySelector('path[data-source="a"]')
+        ?.getAttribute("stroke-dasharray"),
+    ).toBe("5 3");
+    expect(parsed.querySelector("svg > text")?.textContent).toBe(AFT_CREDIT);
+    const lines = parsed.querySelectorAll("svg > text > tspan");
+    expect(lines.length).toBeGreaterThan(1);
+    for (const span of lines) {
+      expect(Number(span.getAttribute("textLength"))).toBeLessThan(
+        picture.width,
+      );
+      expect(Number(span.getAttribute("y"))).toBeGreaterThan(plain.height);
+      expect(Number(span.getAttribute("y"))).toBeLessThan(picture.height);
+    }
+    expect(parsed.documentElement.getAttribute("viewBox")).toBe(
+      `0 0 ${picture.width} ${picture.height}`,
+    );
+    expect(canvas.element.querySelector("svg > text")).toBeNull();
   });
   it("creates valid portable SVG with the current viewport or full bounds, without changing pan/zoom", () => {
     const original = graph();

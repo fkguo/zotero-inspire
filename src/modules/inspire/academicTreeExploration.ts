@@ -1,4 +1,5 @@
 import type { AcademicTreeGraph } from "./academicTreeTypes";
+import { AFT_CREDIT, hasFamilyTreeLinks } from "./academicFamilyTree";
 
 export interface AcademicTreeViewState {
   ancestorStudents?: {
@@ -140,6 +141,8 @@ export function academicRelationshipPath(
 }
 
 export function academicTreeCSV(graph: AcademicTreeGraph): string {
+  const mixed = hasFamilyTreeLinks(graph);
+  const inspire = "https://inspirehep.net";
   const cell = (value: string) => {
     // Spreadsheet formula protection also covers user-supplied INSPIRE labels.
     const safe = /^[\s]*[=+@-]/.test(value) ? `'${value}` : value;
@@ -156,6 +159,7 @@ export function academicTreeCSV(graph: AcademicTreeGraph): string {
       "degree_types",
       "canonical_name",
       "education_end_years",
+      ...(mixed ? ["source_credit", "aft_mentor_pid", "aft_student_pid"] : []),
     ],
   ];
   for (const node of graph.nodes)
@@ -169,6 +173,9 @@ export function academicTreeCSV(graph: AcademicTreeGraph): string {
       "",
       node.canonicalName || "",
       JSON.stringify(node.educationYears || {}),
+      ...(mixed
+        ? [node.id.startsWith("aft:") ? AFT_CREDIT : inspire, "", ""]
+        : []),
     ]);
   for (const edge of graph.edges)
     rows.push([
@@ -181,6 +188,13 @@ export function academicTreeCSV(graph: AcademicTreeGraph): string {
       edge.degreeTypes.join(";"),
       "",
       "",
+      ...(mixed
+        ? [
+            edge.familyTree ? AFT_CREDIT : inspire,
+            edge.familyTree?.mentor || "",
+            edge.familyTree?.student || "",
+          ]
+        : []),
     ]);
   return rows.map((row) => row.map(cell).join(",")).join("\r\n");
 }

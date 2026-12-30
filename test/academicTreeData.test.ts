@@ -20,6 +20,19 @@ const response = (data: unknown) => ({
   status: 200,
   json: async () => data,
 });
+const advisor = (id: string, degree = "phd", hidden = false) => ({
+  name: `Author ${id}`,
+  degree_type: degree,
+  hidden,
+  record: { $ref: `https://inspirehep.net/api/authors/${id}` },
+});
+const student = (id: string, ...advisors: unknown[]) => ({
+  id,
+  metadata: { name: { value: `Author ${id}` }, advisors },
+});
+const search = (hits: unknown[], total: unknown = hits.length) =>
+  response({ hits: { hits, total } });
+const query = (url: string) => new URL(url).searchParams.get("q");
 beforeEach(() => {
   vi.resetModules();
   vi.clearAllMocks();
@@ -89,12 +102,15 @@ describe("academic tree data source", () => {
     const { fetchAuthorProfile } =
       await import("../src/modules/inspire/authorProfileService");
     mocks.get.mockResolvedValue({
-      data: { profile: { recid: "22", name: "Legacy" }, fetchedAt: Date.now() },
+      data: {
+        profile: { recid: "22", name: "Legacy", profileVersion: 2 },
+        fetchedAt: Date.now(),
+      },
     });
     mocks.fetch.mockResolvedValue(response(row("22")));
     expect(
       (await fetchAuthorProfile({ recid: "22", fullName: "" }))?.profileVersion,
-    ).toBe(2);
+    ).toBe(3);
     await academicTreeSource.profile("22", signal());
     expect(mocks.fetch).toHaveBeenCalledTimes(1);
   });
@@ -142,7 +158,7 @@ describe("academic tree data source", () => {
           recid: "1",
           name: "Cached",
           advisors: [],
-          profileVersion: 2,
+          profileVersion: 3,
           positions: [],
         },
         fetchedAt: Date.now(),
@@ -160,7 +176,7 @@ describe("academic tree data source", () => {
       await import("../src/modules/inspire/academicTreeDataService");
     mocks.get.mockResolvedValue({
       data: {
-        profile: { recid: "2", name: "Old", profileVersion: 2, positions: [] },
+        profile: { recid: "2", name: "Old", profileVersion: 3, positions: [] },
         fetchedAt: Date.now() - 3 * 3600000,
       },
     });
@@ -174,7 +190,7 @@ describe("academic tree data source", () => {
     );
     expect(mocks.set).toHaveBeenCalledWith(
       "author_profile",
-      "v2:2",
+      "v3:2",
       expect.anything(),
     );
   });
@@ -246,12 +262,285 @@ describe("academic tree data source", () => {
       { name: "Public", degreeType: "other", recid: undefined },
     ]);
   });
+  it("loads 24 empty second-generation branches in two unions and reuses individual pages", async () => {
+    const { buildAcademicTree } =
+      await import("../src/modules/inspire/academicTreeService");
+    const { createAcademicTreeSession, academicTreeSource } =
+      await import("../src/modules/inspire/academicTreeDataService");
+    const ids = Array.from({ length: 24 }, (_, i) => String(i + 2));
+    mocks.fetch
+      .mockResolvedValueOnce(search(ids.map((id) => student(id, advisor("1")))))
+      .mockResolvedValue(search([]));
+    const visit = () =>
+      buildAcademicTree(
+        { recid: "1", name: "Root" },
+        {
+          upDepth: 0,
+          downDepth: 2,
+          signal: signal(),
+          maxNodes: 100,
+          source: createAcademicTreeSession(),
+        },
+      );
+    const graph = await visit();
+    expect(graph.empty.down).toEqual(ids);
+    expect(graph.edges).toHaveLength(24);
+    expect(mocks.fetch.mock.calls.map(([url]) => query(url))).toEqual([
+      "advisors.record.$ref:1",
+      `advisors.record.$ref:(${ids.slice(0, 12).join(" OR ")})`,
+      `advisors.record.$ref:(${ids.slice(12).join(" OR ")})`,
+    ]);
+    expect(await visit()).toEqual(graph);
+    await academicTreeSource.students("25", 1, signal());
+    expect(mocks.fetch).toHaveBeenCalledTimes(3);
+  });
+  it("partitions shared students by public advisor ID and keeps every qualification", async () => {
+    const { academicTreeSource } =
+      await import("../src/modules/inspire/academicTreeDataService");
+    const shared = student(
+      "6",
+      advisor("2"),
+      advisor("2", "master"),
+      advisor("3"),
+      { name: "Unlinked" },
+    );
+    mocks.fetch.mockResolvedValue(
+      search([shared], { relation: "eq", value: 1 }),
+    );
+    const pages = await academicTreeSource.studentsBatch!(
+      ["2", "3", "4"],
+      signal(),
+    );
+    expect(pages.get("2")?.total).toBe(1);
+    expect(pages.get("3")).toEqual(pages.get("2"));
+    expect(pages.get("4")).toEqual({ profiles: [], total: 0, hasMore: false });
+    expect(
+      pages.get("2")?.profiles[0].advisors?.map((a) => [a.recid, a.degreeType]),
+    ).toEqual([
+      ["2", "phd"],
+      ["2", "master"],
+      ["3", "phd"],
+      [undefined, undefined],
+    ]);
+    expect((await academicTreeSource.profile("6", signal())).name).toBe(
+      "Author 6",
+    );
+    expect(mocks.fetch).toHaveBeenCalledTimes(1);
+  });
+  it.each([
+    [
+      "partly hidden",
+      search([student("4", advisor("2"), advisor("3", "phd", true))]),
+    ],
+    ["truncated", search([student("4", advisor("2"))], 2)],
+    ["lower bound", search([], { value: 0, relation: "gte" })],
+    [
+      "duplicate",
+      search([student("4", advisor("2")), student("4", advisor("3"))]),
+    ],
+    ["malformed", search([student("4", advisor("2")), {}])],
+    ["unrelated", search([student("4", advisor("9"))])],
+    ["timeout", response({ timed_out: true, hits: { total: 0, hits: [] } })],
+  ])("does not cache or split a %s union", async (_, result) => {
+    const { createAcademicTreeSession } =
+      await import("../src/modules/inspire/academicTreeDataService");
+    const source = createAcademicTreeSession();
+    mocks.fetch.mockResolvedValue(result);
+    const pages = await source.studentsBatch!(["2", "3"], signal());
+    expect(pages.size).toBe(0);
+    expect(source.hasStudentsPage!("2", 1)).toBe(false);
+    expect(mocks.set).not.toHaveBeenCalled();
+  });
+  it("falls back to individual pagination when a union spans multiple pages", async () => {
+    const { buildAcademicTree } =
+      await import("../src/modules/inspire/academicTreeService");
+    const { createAcademicTreeSession } =
+      await import("../src/modules/inspire/academicTreeDataService");
+    const first = Array.from({ length: 50 }, (_, i) =>
+      student(String(i + 4), advisor("2")),
+    );
+    mocks.fetch.mockImplementation(async (url: string) => {
+      const q = query(url);
+      if (q === "advisors.record.$ref:1")
+        return search([student("2", advisor("1")), student("3", advisor("1"))]);
+      if (q === "advisors.record.$ref:(2 OR 3)") return search(first, 51);
+      if (q === "advisors.record.$ref:2")
+        return search(
+          url.endsWith("page=1") ? first : [student("54", advisor("2"))],
+          51,
+        );
+      return search([]);
+    });
+    const graph = await buildAcademicTree(
+      { recid: "1", name: "Root" },
+      {
+        upDepth: 0,
+        downDepth: 2,
+        maxNodes: 100,
+        signal: signal(),
+        source: createAcademicTreeSession(),
+      },
+    );
+    expect(graph.nodes).toHaveLength(54);
+    expect(graph.empty.down).toEqual(["3"]);
+    expect(graph.failures).toEqual([]);
+    expect(mocks.fetch).toHaveBeenCalledTimes(5);
+  });
+  it("keeps pagination when the memory cache leaves just one advisor to fetch", async () => {
+    const { academicTreeSource } =
+      await import("../src/modules/inspire/academicTreeDataService");
+    const first = Array.from({ length: 50 }, (_, i) =>
+      student(String(i + 4), advisor("3")),
+    );
+    mocks.fetch
+      .mockResolvedValueOnce(search([]))
+      .mockResolvedValueOnce(search(first, 51));
+    await academicTreeSource.students("2", 1, signal());
+    const pages = await academicTreeSource.studentsBatch!(["2", "3"], signal());
+    expect(pages.get("2")?.total).toBe(0);
+    expect(pages.get("3")?.hasMore).toBe(true);
+    await academicTreeSource.students("3", 1, signal());
+    expect(mocks.fetch).toHaveBeenCalledTimes(2);
+  });
+  it("retains disk hits on a failed batch and retries only missing IDs", async () => {
+    const { createAcademicTreeSession } =
+      await import("../src/modules/inspire/academicTreeDataService");
+    const source = createAcademicTreeSession();
+    const empty = { profiles: [], total: 0, hasMore: false };
+    mocks.get.mockImplementation(async (_, key) =>
+      key === "v4-students-2-1"
+        ? { data: { data: empty, at: Date.now() } }
+        : null,
+    );
+    mocks.fetch
+      .mockResolvedValueOnce({ ok: false, status: 429 })
+      .mockResolvedValue(search([]));
+    const load = () => source.studentsBatch!(["2", "3", "4"], signal());
+    const failed = await load();
+    expect(failed.get("2")).toEqual(empty);
+    expect(failed.get("3")).toBeNull();
+    expect(failed.get("4")).toBeNull();
+    expect(mocks.fetch).toHaveBeenCalledTimes(1);
+    expect(source.hasStudentsPage!("3", 1)).toBe(false);
+    expect((await load()).get("3")).toEqual(empty);
+    await load();
+    expect(mocks.fetch.mock.calls.map(([url]) => query(url))).toEqual([
+      "advisors.record.$ref:(3 OR 4)",
+      "advisors.record.$ref:(3 OR 4)",
+    ]);
+  });
+  it("does not fan out after a failed refresh and keeps successful requests on retry", async () => {
+    const { buildAcademicTree } =
+      await import("../src/modules/inspire/academicTreeService");
+    const { createAcademicTreeSession } =
+      await import("../src/modules/inspire/academicTreeDataService");
+    const source = createAcademicTreeSession(true);
+    mocks.fetch
+      .mockResolvedValueOnce(
+        search([student("2", advisor("1")), student("3", advisor("1"))]),
+      )
+      .mockResolvedValueOnce({ ok: false, status: 503 })
+      .mockResolvedValue(search([]));
+    const visit = () =>
+      buildAcademicTree(
+        { recid: "1", name: "Root" },
+        {
+          upDepth: 0,
+          downDepth: 2,
+          maxNodes: 100,
+          source,
+          signal: signal(),
+        },
+      );
+    const first = await visit();
+    expect(first.empty.down).toEqual([]);
+    expect(first.failures).toEqual([
+      { id: "2", direction: "down" },
+      { id: "3", direction: "down" },
+    ]);
+    expect(mocks.fetch).toHaveBeenCalledTimes(2);
+    expect((await visit()).failures).toEqual([]);
+    expect(mocks.get).not.toHaveBeenCalled();
+    expect(mocks.fetch).toHaveBeenCalledTimes(3);
+    expect(
+      mocks.fetch.mock.calls.every(([, o]) => o.cache === "no-store"),
+    ).toBe(true);
+  });
+  it("discards a stopped batch even if the response finishes decoding later", async () => {
+    const { createAcademicTreeSession } =
+      await import("../src/modules/inspire/academicTreeDataService");
+    const source = createAcademicTreeSession();
+    const stop = new AbortController();
+    mocks.fetch.mockResolvedValue({
+      ok: true,
+      json: async () => {
+        stop.abort();
+        return { hits: { total: 1, hits: [student("4", advisor("2"))] } };
+      },
+    });
+    await expect(
+      source.studentsBatch!(["2", "3"], stop.signal),
+    ).rejects.toMatchObject({ name: "AbortError" });
+    expect(source.hasStudentsPage!("2", 1)).toBe(false);
+    expect(mocks.set).not.toHaveBeenCalled();
+  });
+  it("combines 26 boundary profiles in three requests, retrying only missing IDs on refresh", async () => {
+    const { buildAcademicTree } =
+      await import("../src/modules/inspire/academicTreeService");
+    const { createAcademicTreeSession } =
+      await import("../src/modules/inspire/academicTreeDataService");
+    const ids = Array.from({ length: 26 }, (_, i) => String(i + 2));
+    const source = createAcademicTreeSession(true);
+    const root = {
+      recid: "1",
+      name: "Root",
+      advisors: ids.map((recid) => ({ recid, name: "Mentor" })),
+    };
+    mocks.fetch.mockImplementation(async (url: string) => {
+      if (url.endsWith("/authors/4")) return response(row("4"));
+      const list = query(url)!.match(/\d+/g)!;
+      return search(list.filter((id) => id !== "4").map(row));
+    });
+    const visit = () =>
+      buildAcademicTree(root, {
+        source,
+        signal: signal(),
+        upDepth: 1,
+        downDepth: 0,
+        maxNodes: 100,
+        hydrateProfiles: true,
+      });
+    const initial = await visit();
+    expect(initial.profileFailures).toEqual(["4"]);
+    expect(mocks.fetch).toHaveBeenCalledTimes(3);
+    const retry = await visit();
+    expect(retry.profileFailures).toEqual([]);
+    expect(retry.nodes.find((n) => n.id === "4")?.name).toBe("Author 4");
+    expect(mocks.fetch).toHaveBeenCalledTimes(4);
+    expect(
+      mocks.fetch.mock.calls.every(([, o]) => o.cache === "no-store"),
+    ).toBe(true);
+    expect(mocks.get).not.toHaveBeenCalled();
+  });
+  it("does not report a branch with only hidden reverse links as an empty result", async () => {
+    const { buildAcademicTree } =
+      await import("../src/modules/inspire/academicTreeService");
+    mocks.fetch.mockResolvedValue(
+      search([student("3", advisor("1", "phd", true))]),
+    );
+    const g = await buildAcademicTree(
+      { recid: "1", name: "Advisor" },
+      { upDepth: 0, downDepth: 1, maxNodes: 10, signal: signal() },
+    );
+    expect(g.empty.down).toEqual([]);
+    expect(g.edges).toEqual([]);
+  });
   it("forced refresh bypasses memory and disk, updates caches, and resumes successful requests without refetching", async () => {
     const { academicTreeSource, createAcademicTreeSession } =
       await import("../src/modules/inspire/academicTreeDataService");
     mocks.get.mockResolvedValue({
       data: {
-        profile: { recid: "1", name: "Old", profileVersion: 2, positions: [] },
+        profile: { recid: "1", name: "Old", profileVersion: 3, positions: [] },
         fetchedAt: Date.now(),
       },
     });
