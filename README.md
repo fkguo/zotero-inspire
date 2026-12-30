@@ -154,12 +154,13 @@ Type in the **Search arXiv** box and press Enter. Plain words search all fields 
 
 ### Adding papers to your library
 
-Add a paper with `a`, **Add…** in the detail pane, or a click on ⊕. The save-target picker (the same one as in the References panel) chooses the library or collection, tags and a note. The route is chosen from the data:
+Add a paper with `a`, **Add…** in the detail pane, or a click on ⊕. In **Save to**, choose a library and any collections, then add tags or a note if needed. Selected collections appear first with a ✓ and stay visible while you filter the list. Click one again to deselect it. The References panel uses the same picker.
 
 - **INSPIRE has the paper** (a record whose arXiv identifier is this paper): imported from INSPIRE, as from the References panel.
 - **INSPIRE does not have it**: created from arXiv's data, as a Preprint (see **Keep Preprint item type for unpublished papers**) with the complete author list and `arXiv:<id> [category]` in Extra.
 - **Add the journal version…** (shown when arXiv gives a journal reference): when INSPIRE has no record, the journal DOI is looked up with Zotero's own DOI lookup; if the result does not match the paper, the preprint is added instead and a notice says why.
 - If INSPIRE cannot be reached, nothing is added until you choose **Add from arXiv data** or **Try later**.
+- If the arXiv API times out or returns an unreadable response while adding a single paper, the browser can recover its metadata from the arXiv abstract page. If the data are still unavailable, **Retry** keeps your collections, tags and note.
 
 A paper already in the target library (by arXiv ID, INSPIRE record or journal DOI) is not added again; **Show in library** selects it.
 

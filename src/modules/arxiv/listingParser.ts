@@ -159,7 +159,7 @@ function parseAuthor(link: Element): ListingAuthor {
   return { display };
 }
 
-function parseCategories(subjects: Element): {
+export function parseCategories(subjects: Element): {
   primary: string;
   all: string[];
 } {

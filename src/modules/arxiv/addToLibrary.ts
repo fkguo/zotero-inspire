@@ -4,7 +4,7 @@
 //      record found by the paper's arXiv identifier, which is this paper);
 //   C  INSPIRE has no record, the authors gave a journal DOI and the user
 //      chose the journal version: Zotero's DOI lookup, checked first;
-//   B  otherwise: the item from the arXiv API's data.
+//   B  otherwise: the item from arXiv's current metadata.
 // A paper INSPIRE did not answer about waits for the user: try again, or add
 // it from arXiv data. The duplicate check runs after the journal DOI is
 // known, so that items saved under their journal DOI only are found. In one
@@ -26,7 +26,12 @@ import {
 } from "../inspire/library/itemCreation";
 import { fetchInspireMetaByRecid } from "../inspire/metadataService";
 import type { jsobject } from "../inspire/types";
-import { fetchArxivApiEntries, type ArxivApiEntry } from "./arxivApi";
+import { fetchCurrentAbstract } from "./arxivAbstract";
+import {
+  fetchArxivApiEntries,
+  type ArxivApiEntry,
+  type ArxivApiFailureReason,
+} from "./arxivApi";
 import { createItemFromArxiv } from "./arxivItem";
 import { attachArxivPdf, type ArxivPdfResult } from "./arxivPdf";
 import {
@@ -94,8 +99,8 @@ export type AddPaperOutcome =
     }
   /** INSPIRE did not answer: try again, or add with withoutInspire */
   | { status: "inspireUnknown" }
-  /** The arXiv API did not answer and INSPIRE has no record: try later */
-  | { status: "arxivUnavailable" }
+  /** No complete arXiv metadata and no INSPIRE record */
+  | { status: "arxivUnavailable"; reason?: ArxivApiFailureReason }
   /** The arXiv API answered without the paper */
   | { status: "notOnArxiv" }
   | {
@@ -264,7 +269,10 @@ export async function prepareArxivAdd(
     }
     throw err;
   }
-  const apiFailed = new Set(api.failed.flatMap((batch) => batch.ids));
+  const failures = new Map<string, ArxivApiFailureReason>();
+  for (const batch of api.failed) {
+    for (const id of batch.ids) failures.set(id, batch.reason);
+  }
   const notOnArxiv = new Set(api.missing);
   const attachPdf =
     options.attachPdf ?? getPref("auto_find_fulltext_on_import") === true;
@@ -278,7 +286,8 @@ export async function prepareArxivAdd(
         inspire.get(request.arxivId),
         api.entries.get(request.arxivId),
         {
-          apiFailed: apiFailed.has(request.arxivId),
+          failure: failures.get(request.arxivId),
+          single: requests.length === 1,
           notOnArxiv: notOnArxiv.has(request.arxivId),
           target,
           signal,
@@ -311,7 +320,8 @@ async function addPaper(
   inspire: InspireArxivAnswer | undefined,
   entry: ArxivApiEntry | undefined,
   context: {
-    apiFailed: boolean;
+    failure?: ArxivApiFailureReason;
+    single: boolean;
     notOnArxiv: boolean;
     target: NewItemTarget;
     signal?: AbortSignal;
@@ -319,13 +329,28 @@ async function addPaper(
     skipJournalPdf: boolean;
   },
 ): Promise<AddPaperOutcome> {
-  const { target, signal } = context;
+  const { target, signal, failure } = context;
+  if (failure === "cancelled") return { status: "cancelled" };
   const recid = inspire?.status === "found" ? inspire.recid : undefined;
   if ((!inspire || inspire.status === "failed") && !request.withoutInspire) {
     return { status: "inspireUnknown" };
   }
   if (context.notOnArxiv) return { status: "notOnArxiv" };
-  if (!entry && !recid) return { status: "arxivUnavailable" };
+  // No per-paper requests for a failed batch or after a refusal.
+  if (
+    !entry &&
+    !recid &&
+    context.single &&
+    failure &&
+    ["timeout", "network", "http", "parse"].includes(failure)
+  ) {
+    const page = await fetchCurrentAbstract(request.arxivId, signal);
+    if (signal?.aborted || page === "cancelled") return { status: "cancelled" };
+    if (typeof page === "string") {
+      return { status: "arxivUnavailable", reason: page };
+    }
+    entry = page;
+  }
 
   const notes: AddNote[] = [];
   let create: () => Promise<Zotero.Item>;
@@ -353,8 +378,8 @@ async function addPaper(
       dois.push(...journalDois([(meta as jsobject).DOI]));
       create = () => createItemFromInspireMeta(meta as jsobject, target);
       if (!entry) notes.push("noPdfArxivUnavailable");
-    } else {
-      const doi = entry && journalDOI(entry);
+    } else if (entry) {
+      const doi = journalDOI(entry);
       // Only a paper INSPIRE answered about goes by its journal version;
       // "add from arXiv data" after INSPIRE failed means the arXiv data
       const journal =
@@ -366,7 +391,7 @@ async function addPaper(
         route = "journal";
         dois.push(...journalDois([journal.data.DOI]));
         create = () =>
-          createItemFromJournalVersion(journal.data, entry!, target);
+          createItemFromJournalVersion(journal.data, entry, target);
       } else {
         if (journal?.status === "different") {
           notes.push("journalDoiMismatch");
@@ -380,8 +405,10 @@ async function addPaper(
         }
         route = "arxiv";
         create = () =>
-          createItemFromArxiv(entry!, target, request.listingAuthors);
+          createItemFromArxiv(entry, target, request.listingAuthors);
       }
+    } else {
+      return { status: "arxivUnavailable", reason: failure };
     }
   } catch (err) {
     if ((err as { name?: string })?.name === "AbortError") {

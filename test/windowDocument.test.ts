@@ -21,6 +21,7 @@ import { EntryListRenderer } from "../src/modules/inspire/panel/EntryListRendere
 import type { InspireReferenceEntry } from "../src/modules/inspire/types";
 import {
   showTargetPickerUI,
+  type SaveTargetPickerOptions,
   type SaveTargetRow,
 } from "../src/modules/pickerUI";
 import { InspireReferencePanelController } from "../src/modules/zinspire";
@@ -182,6 +183,8 @@ describe("dark mode", () => {
 });
 
 describe("save-target picker in the References panel", () => {
+  afterEach(() => vi.useRealTimers());
+
   const TARGETS: SaveTargetRow[] = [
     {
       id: "L1",
@@ -193,7 +196,11 @@ describe("save-target picker in the References panel", () => {
     },
   ];
 
-  function openPicker() {
+  function openPicker(
+    targets = TARGETS,
+    defaultID: string | null = null,
+    options?: SaveTargetPickerOptions,
+  ) {
     const doc = main.document;
     const body = doc.createElement("div");
     const listEl = doc.createElement("div");
@@ -202,7 +209,14 @@ describe("save-target picker in the References panel", () => {
     doc.body.appendChild(body);
     setViewport(main, 1000, 800);
     placeAt(anchor, { left: 100, top: 50, width: 20, height: 20 });
-    const picked = showTargetPickerUI(TARGETS, null, anchor, body, listEl);
+    const picked = showTargetPickerUI(
+      targets,
+      defaultID,
+      anchor,
+      body,
+      listEl,
+      options,
+    );
     const overlay = doc.querySelector(
       ".zinspire-collection-picker__overlay",
     ) as HTMLElement;
@@ -211,6 +225,159 @@ describe("save-target picker in the References panel", () => {
     ) as HTMLElement;
     return { doc, picked, overlay, panel };
   }
+
+  function collections(defaultID = "C3", options?: SaveTargetPickerOptions) {
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+    const collection = (
+      id: number,
+      name: string,
+      libraryID = 1,
+    ): SaveTargetRow => ({
+      ...TARGETS[0],
+      id: `C${id}`,
+      name,
+      libraryID,
+      type: "collection",
+      collectionID: id,
+      level: 1,
+      parentID: `L${libraryID}`,
+    });
+    const { picked, panel } = openPicker(
+      [
+        ...TARGETS,
+        collection(1, "Alpha"),
+        collection(2, "Books"),
+        { ...collection(3, "Classics"), parentID: "C2", level: 2 },
+        collection(4, "Drafts"),
+        { ...TARGETS[0], id: "L2", libraryID: 2, name: "Group" },
+        collection(5, "Shared", 2),
+      ],
+      defaultID,
+      options,
+    );
+    const input = panel.querySelector("input")!;
+    const list = panel.querySelector<HTMLElement>(
+      ".zinspire-collection-picker__list",
+    )!;
+    const button = (id: string) =>
+      list.querySelector<HTMLButtonElement>(`[data-id="${id}"]`)!;
+    const visible = () =>
+      Array.from(list.querySelectorAll("button"))
+        .filter((b) => b.style.display !== "none" && !b.hidden)
+        .map((b) => b.dataset.id);
+    const filter = (value: string) => {
+      input.value = value;
+      input.dispatchEvent(new main.Event("input"));
+      vi.advanceTimersByTime(150);
+    };
+    const done = () =>
+      panel
+        .querySelector<HTMLButtonElement>(
+          ".zinspire-collection-picker__button--primary",
+        )!
+        .click();
+    main.HTMLElement.prototype.scrollIntoView = vi.fn();
+    return { button, visible, filter, done, picked, list };
+  }
+
+  it("puts the default and added collections first, restoring deselected rows in place", async () => {
+    const { button, visible, list, done, picked } = collections();
+    expect(visible()).toEqual(["C3", "L1", "C1", "C2", "C4", "L2", "C5"]);
+    expect(button("C3").textContent).toBe("✓ Classics");
+    expect(button("L1").textContent).toBe("My Library");
+    list.scrollTop = 200;
+    button("C4").focus();
+    button("C4").click();
+    expect(visible().slice(0, 3)).toEqual(["C3", "C4", "L1"]);
+    expect(list.scrollTop).toBe(0);
+    expect(main.document.activeElement === button("C4")).toBe(true);
+    button("C1").click();
+    button("C3").click();
+    expect(visible()).toEqual(["C4", "C1", "L1", "C2", "C3", "L2", "C5"]);
+    expect(button("C3").textContent).toBe("Classics");
+    expect(button("C3").getAttribute("aria-pressed")).toBe("false");
+    expect(button("C4").getAttribute("aria-pressed")).toBe("true");
+    done();
+    expect(await picked).toMatchObject({
+      primaryRowID: "C4",
+      collectionIDs: [4, 1],
+    });
+  });
+
+  it("keeps selections across filters and navigates only visible rows in display order", async () => {
+    const { button, visible, filter, list, done, picked } = collections();
+    filter("draft");
+    expect(visible()).toEqual(["C3", "L1", "C4"]);
+    const key = (key: string) =>
+      list.dispatchEvent(
+        new main.KeyboardEvent("keydown", { key, bubbles: true }),
+      );
+    key("ArrowDown");
+    expect(button("L1").classList.contains("is-focused")).toBe(true);
+    key("ArrowDown");
+    key(" ");
+    expect(visible()).toEqual(["C3", "C4", "L1"]);
+    button("C3").click();
+    expect(visible()).toEqual(["C4", "L1"]);
+    filter("classics");
+    expect(visible()).toEqual(["C4", "L1", "C2", "C3"]);
+    filter("absent");
+    expect(visible()).toEqual(["C4"]);
+    filter("");
+    expect(visible()).toEqual(["C4", "L1", "C1", "C2", "C3", "L2", "C5"]);
+    done();
+    expect((await picked)?.collectionIDs).toEqual([4]);
+  });
+
+  it("removes stale pins on replacement and library changes", async () => {
+    const { button, visible, done, picked } = collections("C4", {
+      multi: false,
+    });
+    button("C1").click();
+    expect(visible()).toEqual(["C1", "L1", "C2", "C3", "C4", "L2", "C5"]);
+    button("L2").click();
+    expect(visible()).toEqual(["L1", "C1", "C2", "C3", "C4", "L2", "C5"]);
+    button("C2").click();
+    button("C5").click();
+    expect(visible()).toEqual(["C5", "L1", "C1", "C2", "C3", "C4", "L2"]);
+    done();
+    expect(await picked).toMatchObject({ libraryID: 2, collectionIDs: [5] });
+  });
+
+  it("toggles the tab-focused collection without confirming in explicit-only mode", async () => {
+    const { button, visible, done, picked } = collections("C3", {
+      confirmOnDoubleClick: false,
+      confirmOnEnter: false,
+    });
+    const tabbed = button("C1");
+    tabbed.focus();
+    tabbed.dispatchEvent(
+      new main.KeyboardEvent("keydown", { key: " ", bubbles: true }),
+    );
+    expect(visible().slice(0, 2)).toEqual(["C3", "C1"]);
+    tabbed.dispatchEvent(new main.MouseEvent("dblclick", { bubbles: true }));
+    expect(tabbed.isConnected).toBe(true);
+    done();
+    expect((await picked)?.collectionIDs).toEqual([3, 1]);
+  });
+
+  it("moves a mouse selection after allowing for double-click confirmation", async () => {
+    const { button, visible, picked } = collections("L1");
+    const click = (id: string, type: string, detail: number) =>
+      button(id).dispatchEvent(
+        new main.MouseEvent(type, { detail, bubbles: true }),
+      );
+    click("C4", "click", 1);
+    expect(button("C4").classList.contains("is-checked")).toBe(true);
+    expect(visible()[0]).toBe("L1");
+    vi.advanceTimersByTime(300);
+    expect(visible()[0]).toBe("C4");
+    click("C2", "click", 1);
+    click("C2", "click", 2);
+    click("C2", "dblclick", 2);
+    expect((await picked)?.collectionIDs).toEqual([4, 2]);
+    expect(vi.getTimerCount()).toBe(0);
+  });
 
   it("covers the main window and sits below its button there", async () => {
     const { doc, picked, overlay, panel } = openPicker();

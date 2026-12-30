@@ -53,7 +53,15 @@ import { addArxivPapers } from "../src/modules/arxiv/addToLibrary";
 import { arxivBatchImport } from "../src/modules/arxiv/batchAdd";
 import { BatchImportManager } from "../src/modules/inspire/panel/BatchImportManager";
 import type { InspireReferenceEntry } from "../src/modules/inspire/types";
-import type { ArxivApiEntry } from "../src/modules/arxiv/arxivApi";
+import type {
+  ArxivApiEntry,
+  ArxivApiFailureReason,
+} from "../src/modules/arxiv/arxivApi";
+import {
+  ArxivFetchError,
+  getArxivWebScheduler,
+} from "../src/modules/arxiv/arxivFetch";
+import { htmlDocument } from "./arxivFixtures";
 import { stopLibraryIndex } from "../src/modules/inspire/library/arxivIndex";
 import { FakeLibrary, GROUP_LIBRARY, USER_LIBRARY } from "./fakeLibrary";
 
@@ -84,13 +92,12 @@ function api(
   entries: ArxivApiEntry[],
   failed: string[] = [],
   missing: string[] = [],
+  reason: ArxivApiFailureReason = "unavailable",
 ) {
   mocks.fetchApi.mockResolvedValue({
     entries: new Map(entries.map((e) => [e.id, e])),
     missing,
-    failed: failed.length
-      ? [{ ids: failed, reason: "unavailable", message: "503" }]
-      : [],
+    failed: failed.length ? [{ ids: failed, reason, message: reason }] : [],
   });
 }
 
@@ -175,6 +182,7 @@ beforeEach(() => {
 
 afterEach(() => {
   stopLibraryIndex();
+  vi.restoreAllMocks();
   vi.unstubAllGlobals();
 });
 
@@ -463,16 +471,23 @@ describe("the route of each paper", () => {
       notes: ["noPdfArxivUnavailable"],
     });
     expect(outcomes[0]).not.toHaveProperty("pdf");
-    expect(outcomes[1]).toEqual({ status: "arxivUnavailable" });
+    expect(outcomes[1]).toEqual({
+      status: "arxivUnavailable",
+      reason: "unavailable",
+    });
     expect(mocks.fromArxiv).not.toHaveBeenCalled();
   });
 
   it("adds nothing for a paper the arXiv API answered without", async () => {
+    const web = vi
+      .spyOn(getArxivWebScheduler(), "request")
+      .mockRejectedValue(new Error());
     inspire({});
     api([], [], ["2609.00010"]);
     expect(await addArxivPapers([{ arxivId: "2609.00010" }], TARGET)).toEqual([
       { status: "notOnArxiv" },
     ]);
+    expect(web).not.toHaveBeenCalled();
   });
 
   it("adds nothing when INSPIRE no longer gives the record", async () => {
@@ -487,6 +502,133 @@ describe("the route of each paper", () => {
       reason: "inspireRecord",
     });
     expect(mocks.fromInspire).not.toHaveBeenCalled();
+  });
+});
+
+describe("recovering a single add from the current arXiv abstract page", () => {
+  const id = "2609.12345";
+  const doi = "10.1103/Example.123";
+  const html = `
+    <meta name="citation_arxiv_id" content="${id}">
+    <meta name="citation_title" content="Updated title">
+    <meta name="citation_author" content="Smith, Anne">
+    <meta name="citation_date" content="2026/09/24">
+    <meta name="citation_online_date" content="2026/09/25">
+    <meta name="citation_abstract" content="Current abstract">
+    <meta name="citation_doi" content="${doi}">
+    <div id="abs">
+      <div class="arxividv"><a href="/abs/${id}v2">arXiv:${id}v2</a></div>
+      <div class="authors"><a>Anne Smith</a></div>
+      <div class="subjects"><span class="primary-subject">Physics (hep-ph)</span></div>
+    </div>
+    <div class="submission-history">
+      <strong><a href="/abs/${id}v1">[v1]</a></strong> Thu, 24 Sep 2026 01:01:01 UTC
+      <strong>[v2]</strong> Fri, 25 Sep 2026 01:01:01 UTC
+    </div>`;
+
+  function unavailable(reason: ArxivApiFailureReason = "timeout") {
+    inspire({});
+    api([], [id], [], reason);
+    vi.stubGlobal("DOMParser", htmlDocument("").defaultView!.DOMParser);
+    return vi.spyOn(getArxivWebScheduler(), "request").mockResolvedValue({
+      status: 200,
+      header: () => null,
+      text: html,
+    });
+  }
+
+  it("keeps the version, full author list and v1 date for the item and PDF", async () => {
+    const web = unavailable();
+    const signal = new AbortController().signal;
+    const authors = [{ display: "Earlier Author" }];
+    const [outcome] = await addArxivPapers(
+      [{ arxivId: id, listingAuthors: authors }],
+      TARGET,
+      { signal, attachPdf: true },
+    );
+    expect(web).toHaveBeenCalledExactlyOnceWith(`https://arxiv.org/abs/${id}`, {
+      signal,
+    });
+    expect(outcome).toMatchObject({ status: "added", route: "arxiv" });
+    const entry = expect.objectContaining({
+      id,
+      version: 2,
+      title: "Updated title",
+      authors: ["Anne Smith"],
+      published: "2026-09-24T01:01:01Z",
+      doi,
+    });
+    expect(mocks.fromArxiv).toHaveBeenCalledWith(entry, TARGET, authors);
+    expect(mocks.attachPdf).toHaveBeenCalledWith(expect.anything(), entry, {
+      signal,
+    });
+  });
+
+  it("checks the recovered journal DOI before writing", async () => {
+    unavailable("parse");
+    const journal = lib.put({ fields: { DOI: doi } });
+    const [outcome] = await addArxivPapers([{ arxivId: id }], TARGET);
+    expect(outcome).toMatchObject({
+      status: "inLibrary",
+      doiOnly: true,
+      hits: [{ itemID: journal.id, by: ["doi"] }],
+    });
+    expect(mocks.fromArxiv).not.toHaveBeenCalled();
+  });
+
+  it("rejects an unrelated response even when the listing has authors", async () => {
+    unavailable("network").mockResolvedValue({
+      status: 200,
+      header: () => null,
+      text: html.replaceAll(id, "2609.12346"),
+    });
+    const [outcome] = await addArxivPapers(
+      [{ arxivId: id, listingAuthors: [{ display: "Anne Smith" }] }],
+      TARGET,
+    );
+    expect(outcome).toEqual({ status: "arxivUnavailable", reason: "parse" });
+    expect(mocks.fromArxiv).not.toHaveBeenCalled();
+  });
+
+  it.each([
+    "offline",
+    "stopped",
+    "cancelled",
+    "forbidden",
+    "unavailable",
+  ] as const)("does not request the page after %s", async (reason) => {
+    const web = unavailable(reason);
+    const [outcome] = await addArxivPapers([{ arxivId: id }], TARGET);
+    expect(outcome).toEqual(
+      reason === "cancelled"
+        ? { status: "cancelled" }
+        : { status: "arxivUnavailable", reason },
+    );
+    expect(web).not.toHaveBeenCalled();
+    expect(mocks.fromArxiv).not.toHaveBeenCalled();
+  });
+
+  it("stops if the web queue is cancelled", async () => {
+    unavailable("http").mockRejectedValue(
+      new ArxivFetchError("cancelled", "closed"),
+    );
+    const [outcome] = await addArxivPapers([{ arxivId: id }], TARGET);
+    expect(outcome).toEqual({ status: "cancelled" });
+    expect(mocks.fromArxiv).not.toHaveBeenCalled();
+  });
+
+  it("does not turn a batch timeout into individual page requests", async () => {
+    const web = unavailable();
+    const ids = [id, "2609.12346"];
+    api([], ids, [], "timeout");
+    const outcomes = await addArxivPapers(
+      ids.map((arxivId) => ({ arxivId })),
+      TARGET,
+    );
+    expect(outcomes).toEqual(
+      ids.map(() => ({ status: "arxivUnavailable", reason: "timeout" })),
+    );
+    expect(web).not.toHaveBeenCalled();
   });
 });
 

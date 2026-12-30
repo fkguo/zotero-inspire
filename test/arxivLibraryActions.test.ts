@@ -429,6 +429,39 @@ describe("Adding a paper", () => {
       }),
     ]);
   });
+
+  it("retries an unavailable paper with the same collections, tags, note and journal choice", async () => {
+    const pick = {
+      ...target,
+      collectionIDs: [12, 14],
+      tags: ["read"],
+      note: "Check section 2",
+    };
+    const { library, report, calls, pickTarget, added } = actions(
+      [
+        { status: "arxivUnavailable", reason: "timeout" },
+        addedOutcome(item(901)),
+      ],
+      { pick },
+    );
+    const entry = paper("2609.20001");
+    await library.add(entry, { anchor, journalVersion: true });
+    const [notice] = report.notices;
+    expect(notice.lines).toEqual([
+      msg("arxiv-browser-not-added", {
+        id: entry.listing.id,
+        reason: msg("arxiv-browser-reason-timeout"),
+      }),
+    ]);
+    expect(notice.stay).toBe(true);
+    expect(notice.actions[0].label).toBe(msg("arxiv-browser-retry"));
+    notice.actions[0].run();
+    await vi.waitFor(() => expect(added).toEqual([[entry, 901]]));
+    expect(pickTarget).toHaveBeenCalledOnce();
+    expect(calls[1]).toEqual(calls[0]);
+    expect(calls[1].target).toMatchObject(pick);
+    expect(calls[1].requests[0].journalVersion).toBe(true);
+  });
 });
 
 describe("Relating a paper to items chosen in Zotero's Select Items dialog", () => {

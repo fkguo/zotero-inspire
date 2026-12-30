@@ -117,7 +117,9 @@ export function notAddedText(
     case "inspireUnknown":
       return getString("arxiv-browser-not-added-inspire-unknown");
     case "arxivUnavailable":
-      return getString("arxiv-browser-not-added-arxiv-unavailable");
+      return outcome.reason
+        ? reasonText(outcome.reason)
+        : getString("arxiv-browser-not-added-arxiv-unavailable");
     case "notOnArxiv":
       return getString("arxiv-browser-not-added-not-on-arxiv");
     case "cancelled":
@@ -431,13 +433,18 @@ export class LibraryActions {
         return;
       case "cancelled":
         return;
-      default:
+      default: {
+        const retry = outcome.status === "arxivUnavailable";
         this.reporter.ask(
           getString("arxiv-browser-not-added", {
             args: { id, reason: notAddedText(outcome) },
           }),
-          [],
+          retry
+            ? [{ label: getString("arxiv-browser-retry"), run: again({}) }]
+            : [],
+          { stay: retry },
         );
+      }
     }
   }
 

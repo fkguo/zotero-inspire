@@ -686,7 +686,7 @@ export function positionFloatingElement(
   } = options;
 
   // Get viewport dimensions from the floating element's window context
-  const win = floating.ownerDocument.defaultView || window;
+  const win = floating.ownerDocument.defaultView || Zotero.getMainWindow();
   const viewportWidth = win.innerWidth || 800;
   const viewportHeight = win.innerHeight || 600;
 
@@ -1116,7 +1116,7 @@ export function showTargetPickerUI(
     }
 
     // Calculate preferred position (below anchor)
-    let calculatedTop = rect.bottom + 5;
+    const calculatedTop = rect.bottom + 5;
 
     // Check if popup fits below the anchor
     const fitsBelow = calculatedTop + panelMinHeight <= viewportHeight;
@@ -1650,11 +1650,7 @@ export function showTargetPickerUI(
           button.style.borderColor = "Highlight";
         }
       });
-      button.addEventListener("mouseout", () => {
-        if (!button.classList.contains("is-focused")) {
-          updateVisualState();
-        }
-      });
+      button.addEventListener("mouseout", () => updateButton(row.id, button));
 
       button.textContent = row.name;
       if (row.recent) {
@@ -1711,156 +1707,153 @@ export function showTargetPickerUI(
         rowMap.get(selectedLibraryRowID!)?.libraryID ?? targets[0].libraryID;
     }
 
-    const applyCollectionHighlight = (
-      button: HTMLButtonElement,
-      checked: boolean,
-    ) => {
-      if (checked) {
-        button.style.backgroundColor = colors.selectBg;
-        button.style.color = colors.selectColor;
-        button.style.fontWeight = "600";
-      } else {
-        button.style.backgroundColor = "";
-        button.style.color = "";
-        button.style.fontWeight = "";
-      }
-    };
-
-    const updateVisualState = () => {
-      for (const [id, button] of buttonMap.entries()) {
-        button.classList.toggle("is-focused", id === focusedID);
-        if (button.dataset.type === "library") {
-          button.classList.toggle(
-            "is-library-active",
-            id === selectedLibraryRowID,
-          );
-          if (id === selectedLibraryRowID) {
-            button.style.backgroundColor = colors.selectBg;
-            button.style.color = colors.selectColor;
-            button.style.fontWeight = "600";
-          } else if (id !== focusedID) {
-            // Reset styles for non-selected library rows (unless focused)
-            button.style.backgroundColor = "";
-            button.style.color = "";
-            button.style.fontWeight = "";
-          }
-        } else {
-          const isChecked = selectedCollectionRowIDs.has(id);
-          button.classList.toggle("is-checked", isChecked);
-          button.classList.toggle("is-library-active", false);
-          applyCollectionHighlight(button, isChecked);
-        }
-      }
+    const updateButton = (id: string, button: HTMLButtonElement) => {
+      const library = button.dataset.type === "library";
+      const selected = library
+        ? id === selectedLibraryRowID
+        : selectedCollectionRowIDs.has(id);
+      button.classList.toggle(
+        library ? "is-library-active" : "is-checked",
+        selected,
+      );
+      button.setAttribute("aria-pressed", String(selected));
+      button.style.backgroundColor = selected ? colors.selectBg : colors.chipBg;
+      button.style.color = selected ? colors.selectColor : colors.chipColor;
+      button.style.borderColor = colors.chipBorder;
+      button.style.fontWeight = selected ? "600" : "";
     };
 
     const focusRow = (id: string | null, scroll = true) => {
+      if (focusedID) buttonMap.get(focusedID)?.classList.remove("is-focused");
       focusedID = id;
-      updateVisualState();
-      if (scroll && id) {
-        buttonMap.get(id)?.scrollIntoView({ block: "nearest" });
+      if (!id) return;
+      const button = buttonMap.get(id);
+      button?.classList.add("is-focused");
+      if (scroll) {
+        button?.focus({ preventScroll: true });
+        button?.scrollIntoView({ block: "nearest" });
       }
     };
 
-    focusRow(focusedID, false);
-
-    const visibleButtons = () =>
-      Array.from(buttonMap.values()).filter((btn) => !btn.hidden);
+    let visibleIDs: string[] = [];
 
     const moveFocus = (delta: number) => {
-      const buttons = visibleButtons();
-      if (!buttons.length) {
+      if (refreshTimer !== undefined) refreshOrder();
+      if (!visibleIDs.length) {
         return;
       }
-      let index = buttons.findIndex((btn) => btn.dataset.id === focusedID);
-      if (index === -1) {
-        index = 0;
-      } else {
-        index = Math.min(Math.max(index + delta, 0), buttons.length - 1);
-      }
-      const nextButton = buttons[index];
-      focusRow(nextButton?.dataset.id ?? null);
+      const index = focusedID ? visibleIDs.indexOf(focusedID) : -1;
+      const next = Math.min(Math.max(index + delta, 0), visibleIDs.length - 1);
+      focusRow(visibleIDs[next]);
     };
 
-    const selectLibraryRow = (id: string | null) => {
-      if (!id) {
-        return;
-      }
-      const row = rowMap.get(id);
-      if (!row || row.type !== "library") {
-        return;
-      }
-      selectedLibraryRowID = row.id;
-      selectedLibraryID = row.libraryID;
-      for (const rowID of Array.from(selectedCollectionRowIDs)) {
-        const candidate = rowMap.get(rowID);
-        if (!candidate || candidate.libraryID !== row.libraryID) {
-          selectedCollectionRowIDs.delete(rowID);
+    const matchingRows = () => {
+      const query = filterInput.value.trim().toLowerCase();
+      if (!query) return null;
+      const visible = new Set(selectedCollectionRowIDs);
+      for (const row of targets) {
+        if (!row.name.toLowerCase().includes(query)) continue;
+        visible.add(row.id);
+        let parentID = row.parentID;
+        while (parentID) {
+          visible.add(parentID);
+          parentID = rowMap.get(parentID)?.parentID;
         }
+      }
+      return visible;
+    };
+
+    // Keep DOM, Tab and arrow-key order together. Only move buttons that
+    // entered or left the selected prefix, leaving the rest of the list intact.
+    let pinned = new Set<string>();
+    let refreshTimer: ReturnType<typeof setTimeout> | undefined;
+    const refreshOrder = () => {
+      clearTimeout(refreshTimer);
+      refreshTimer = undefined;
+      const active = doc.activeElement;
+      const matches = matchingRows();
+      visibleIDs = [];
+      let previous: HTMLButtonElement | null = null;
+      const place = (id: string, button: HTMLButtonElement) => {
+        const checked = selectedCollectionRowIDs.has(id);
+        if (checked !== pinned.has(id)) {
+          const name = rowMap.get(id)!.name;
+          button.textContent = checked ? `✓ ${name}` : name;
+          button.setAttribute("aria-label", name);
+        }
+        if (
+          (checked || pinned.has(id)) &&
+          button.previousElementSibling !== previous
+        ) {
+          list.insertBefore(
+            button,
+            previous ? previous.nextElementSibling : list.firstElementChild,
+          );
+        }
+        previous = button;
+        const visible = !matches || matches.has(id);
+        if (visible) visibleIDs.push(id);
+        const display = visible ? "inline-flex" : "none";
+        if (button.style.display !== display) button.style.display = display;
+      };
+      for (const id of selectedCollectionRowIDs) {
+        place(id, buttonMap.get(id)!);
+      }
+      // buttonMap retains Zotero's original order even when rows move.
+      for (const [id, button] of buttonMap) {
+        if (!selectedCollectionRowIDs.has(id)) place(id, button);
+      }
+      pinned = new Set(selectedCollectionRowIDs);
+      if (!focusedID || (matches && !matches.has(focusedID))) {
+        focusRow(visibleIDs[0] ?? null, false);
+      }
+      list.scrollTop = 0;
+      if (active && list.contains(active) && doc.activeElement !== active) {
+        const next = focusedID ? buttonMap.get(focusedID) : filterInput;
+        next?.focus({ preventScroll: true });
+      }
+    };
+
+    const scheduleRefresh = (delay: number) => {
+      clearTimeout(refreshTimer);
+      refreshTimer = setTimeout(refreshOrder, delay);
+    };
+    const onFilterInput = () => scheduleRefresh(150);
+
+    const selectRow = (row: SaveTargetRow, mouseClick = false) => {
+      const affected = new Set(selectedCollectionRowIDs);
+      if (selectedLibraryRowID) affected.add(selectedLibraryRowID);
+      if (selectedLibraryID !== row.libraryID) {
+        selectedLibraryID = row.libraryID;
+        selectedLibraryRowID = deriveLibraryRowID(row.id);
+        selectedCollectionRowIDs.clear();
+      }
+      if (row.type === "collection") {
+        if (selectedCollectionRowIDs.has(row.id)) {
+          selectedCollectionRowIDs.delete(row.id);
+        } else {
+          if (!allowMulti) selectedCollectionRowIDs.clear();
+          selectedCollectionRowIDs.add(row.id);
+        }
+      }
+      if (selectedLibraryRowID) affected.add(selectedLibraryRowID);
+      affected.add(row.id);
+      for (const id of affected) {
+        const button = buttonMap.get(id);
+        if (button) updateButton(id, button);
       }
       focusRow(row.id, false);
-      updateVisualState();
-    };
-
-    const toggleCollectionRow = (id: string | null) => {
-      if (!id) {
-        return;
-      }
-      const row = rowMap.get(id);
-      if (!row || row.type !== "collection") {
-        return;
-      }
-      if (!selectedLibraryID || selectedLibraryID !== row.libraryID) {
-        selectLibraryRow(`L${row.libraryID}`);
-      }
-      if (!allowMulti) {
-        if (selectedCollectionRowIDs.has(id)) {
-          selectedCollectionRowIDs.clear();
-        } else {
-          selectedCollectionRowIDs.clear();
-          selectedCollectionRowIDs.add(id);
-        }
-      } else if (selectedCollectionRowIDs.has(id)) {
-        selectedCollectionRowIDs.delete(id);
+      if (mouseClick) {
+        // Highlight immediately, but don't move the target under a double click.
+        scheduleRefresh(300);
       } else {
-        selectedCollectionRowIDs.add(id);
+        refreshOrder();
       }
-      focusRow(id);
-      updateVisualState();
     };
 
-    const applyFilter = () => {
-      const query = filterInput.value.trim().toLowerCase();
-      if (!query) {
-        buttonMap.forEach((btn) => (btn.style.display = "inline-flex"));
-        return;
-      }
-      const visible = new Set<string>();
-      for (const row of targets) {
-        const matches = row.name.toLowerCase().includes(query);
-        if (matches) {
-          visible.add(row.id);
-          let parentID = row.parentID;
-          while (parentID) {
-            visible.add(parentID);
-            parentID = rowMap.get(parentID)?.parentID;
-          }
-        }
-      }
-      buttonMap.forEach((btn, id) => {
-        if (visible.has(id)) {
-          btn.style.display = "inline-flex";
-        } else {
-          btn.style.display = "none";
-        }
-      });
-      const focusedBtn = focusedID ? buttonMap.get(focusedID) : null;
-      if (!focusedID || (focusedBtn && focusedBtn.style.display === "none")) {
-        const firstVisible = Array.from(buttonMap.values()).find(
-          (btn) => btn.style.display !== "none",
-        );
-        focusRow(firstVisible?.dataset.id ?? null);
-      }
-    };
+    for (const [id, button] of buttonMap) updateButton(id, button);
+    focusRow(focusedID, false);
+    refreshOrder();
 
     const buildSelection = (): SaveTargetSelection | null => {
       const libraryRowID =
@@ -1902,7 +1895,9 @@ export function showTargetPickerUI(
       isFinished = true;
       stopDragging();
       overlay.remove();
-      filterInput.removeEventListener("input", applyFilter);
+      clearTimeout(refreshTimer);
+      filterInput.removeEventListener("input", onFilterInput);
+      list.removeEventListener("focusin", onListFocus);
       list.removeEventListener("click", onListClick);
       list.removeEventListener("dblclick", onListDoubleClick);
       panel.removeEventListener("keydown", onKeyDown);
@@ -1963,11 +1958,7 @@ export function showTargetPickerUI(
         if (!row) {
           return;
         }
-        if (row.type === "library") {
-          selectLibraryRow(row.id);
-        } else {
-          toggleCollectionRow(row.id);
-        }
+        selectRow(row);
         return;
       }
       if (event.key === "Enter" && event.target === noteInput && event.shiftKey) {
@@ -1983,6 +1974,11 @@ export function showTargetPickerUI(
       }
     };
 
+    const onListFocus = (event: FocusEvent) => {
+      const id = (event.target as HTMLElement)?.dataset.id;
+      if (id && id !== focusedID) focusRow(id, false);
+    };
+
     const onListClick = (event: MouseEvent) => {
       const target = (event.target as HTMLElement)?.closest("button");
       if (!target) {
@@ -1993,29 +1989,15 @@ export function showTargetPickerUI(
       if (!row) {
         return;
       }
-      if (row.type === "library") {
-        selectLibraryRow(row.id);
-      } else {
-        toggleCollectionRow(row.id);
-      }
+      if (event.detail === 2) return;
+      selectRow(row, event.detail > 0);
     };
 
     const onListDoubleClick = (event: MouseEvent) => {
-      const target = (event.target as HTMLElement)?.closest("button");
-      if (!target) {
-        return;
-      }
-      const id = target.getAttribute("data-id");
-      const row = id ? rowMap.get(id) : null;
-      if (!row) {
-        return;
-      }
-      if (row.type === "library") {
-        selectLibraryRow(row.id);
-      } else {
-        toggleCollectionRow(row.id);
-      }
-      if (confirmOnDoubleClick) {
+      if (
+        confirmOnDoubleClick &&
+        (event.target as HTMLElement)?.closest("button")
+      ) {
         onConfirm();
       }
     };
@@ -2035,9 +2017,10 @@ export function showTargetPickerUI(
       }
     };
 
-    filterInput.addEventListener("input", applyFilter);
+    filterInput.addEventListener("input", onFilterInput);
     cancelBtn.addEventListener("click", onCancel);
     okBtn.addEventListener("click", onConfirm);
+    list.addEventListener("focusin", onListFocus);
     list.addEventListener("click", onListClick);
     list.addEventListener("dblclick", onListDoubleClick);
     panel.addEventListener("keydown", onKeyDown);

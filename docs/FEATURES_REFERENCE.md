@@ -953,7 +953,9 @@ Use an English name or two-letter code for the country of an indexed author affi
 
 ### 15.7 Adding Papers (`addToLibrary.ts`)
 
-Every add asks for a save target first (`pickSaveTarget()`, shared with the References panel; remembered in Zotero's recent save targets). INSPIRE is asked again at add time (the add service can reuse an answer under 10 minutes old, but the window passes none). Adds into one library run one at a time.
+In **Save to**, selected collections appear first with a ✓, in selection order. They stay visible when you filter by name. Click a selected collection again to return it to its original position. The References panel shares this picker (`pickSaveTarget()`).
+
+Zotero remembers the primary destination among its recent save targets. INSPIRE is asked again at add time (the add service can reuse an answer under 10 minutes old, but the window passes none). Adds into one library run one at a time.
 
 | Route | Condition                                                            | Item                                                                                                                                                                               |
 | ----- | -------------------------------------------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
@@ -962,6 +964,7 @@ Every add asks for a save target first (`pickSaveTarget()`, shared with the Refe
 | B     | otherwise                                                            | From arXiv API data: Preprint (per `keep_preprint_type`), complete author list, DOI `10.48550/arXiv.<id>`, `arXiv:<id> [cat]` in Extra                                             |
 
 - INSPIRE unreachable: nothing is added; the notice offers **Add from arXiv data** or **Try later**.
+- For a single paper without an INSPIRE record, a timeout, connection error or unreadable API response can be recovered from the current arXiv abstract page. The browser checks the identifier, version history, author list, submission dates and subjects before importing. A refusal, rate limit or successful response missing the paper does not trigger a page request. **Retry** on an availability error keeps the original destination, tags, note and import options.
 - Duplicate check before creation, in the target library, by arXiv ID, recid and every journal DOI. A match by journal DOI alone asks whether it is the same paper ("Not this paper: add it").
 - PDF: with `auto_find_fulltext_on_import`, the arXiv PDF of the current version from the arXiv API (`/pdf/<id>v<N>`, titled "arXiv preprint PDF vN", 120 s timeout) is downloaded through the arXiv queue and imported; `arxiv_pdf_skip_journal_items` skips it for non-preprint items of routes A and C.
 - Tag: with `arxiv_tag_enable`, the primary category.
