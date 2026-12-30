@@ -3,9 +3,9 @@
     "zoteroinspire@itp.ac.cn": {
       "updates": [
         {
-          "version": "4.2.0",
-          "update_link": "https://github.com/fkguo/zotero-inspire/releases/download/v4.2.0/zotero-inspire.xpi",
-          "update_hash": "sha512:5f6890a4200ea3226268acc51b126dd51da68d1425102bcdc72af03bffeec7f08c51f34718c0f93e745940befa0e8c26e642a299055b7eece6aee797898baa48",
+          "version": "4.2.1",
+          "update_link": "https://github.com/fkguo/zotero-inspire/releases/download/v4.2.1/zotero-inspire.xpi",
+          "update_hash": "sha512:229aad149713f78919291933bee8bb6aa8ddb970a834d5119c7da262a2d387c03935810a73de535656e23f64a84aebe37a0c732e62122f1b1ac5a80a1501c09d",
           "applications": {
             "zotero": {
               "strict_min_version": "9.999",
