@@ -259,7 +259,7 @@ Open **Academic Tree** from an author preview card or the **Author Papers** prof
 - **Co-advisors**: supplemental co-advisors (light gray cards) are hidden by default; **Show co-advisors** shows them. The tree favors fewer bends, then shorter links, while keeping students in order.
 - **Find / path**: find a person in the loaded tree by name, INSPIRE ID or affiliation; choose two people to highlight the shortest path between them.
 - **Relationship qualifications**: labels under each name give the relationship to the visible advisors (PhD, Diploma, Bachelor, Master, Habilitation, Laurea, Other, Unspecified), not the person's highest degree; the relationship filter shows one type, **Specified qualifications**, or all.
-- **Fit to page** (beside **Fit all**, **Center root**, **− / +**): wraps long generations into several rows at the window width; read left to right, then the next row. Toggle off to restore the tree layout.
+- **Fit to page** is on by default. Long generations wrap to the window width, keeping names at their normal size. Scroll to browse or use **Fit all** for an overview. Turn off **Fit to page** for the unwrapped tree.
 - **Branches**: **Expand all shown ancestors’ students** adds one generation of students under every ancestor shown; the same button then collapses them again. You can also collapse or restore the selected person’s student branch.
 - **📤 Export▼**: SVG, PNG, JSON or CSV, for **Current view** or **Full loaded tree** (SVG is best for large trees).
 

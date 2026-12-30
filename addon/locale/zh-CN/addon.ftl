@@ -675,7 +675,7 @@ academic-tree-reroot = 设为中心作者
 academic-tree-inspire = INSPIRE 作者页面
 academic-tree-papers = 查看论文
 academic-tree-stopped = 加载已停止，已加载的师承关系仍保留。
-academic-tree-canvas-help = 点击姓名追溯其学术谱系，同时在侧边栏显示作者页面；悬浮姓名显示作者预览卡。点击卡片空白处选择分支操作。拖动平移，滚轮缩放。页面内排布模式下，滚轮纵向浏览，Ctrl/⌘＋滚轮缩放；方向键、+/− 和 0 也可操作。
+academic-tree-canvas-help = 点击姓名追溯其学术谱系，并在侧边栏查看论文。悬浮姓名可预览作者，点击卡片可操作分支。滚轮纵向浏览，拖动平移，Ctrl/⌘＋滚轮缩放。关闭“页面内排布”后可直接用滚轮缩放。按 0 查看全图。
 academic-tree-source-note = 来源：INSPIRE 公开作者记录。箭头由导师指向学生；虚线人物卡片尚未关联作者 ID。缺少记录不代表不存在师承关系。 蓝色连线突出所选师承路径；未启用路径时突出选中或悬浮作者的师承关系。
 
 academic-tree-view-menu = 查找 / 路径

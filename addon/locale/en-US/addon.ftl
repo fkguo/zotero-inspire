@@ -692,7 +692,7 @@ academic-tree-reroot = Set as center
 academic-tree-inspire = INSPIRE profile
 academic-tree-papers = View papers
 academic-tree-stopped = Loading stopped. The relationships already loaded remain visible.
-academic-tree-canvas-help = Click a name to trace their academic tree and show their papers in the sidebar. Hover over a name for the author preview. Click a card for branch actions. Drag to pan, scroll to zoom. In Fit to page mode, scroll to browse and Ctrl/⌘ + scroll to zoom; arrows, +/− and 0 also work.
+academic-tree-canvas-help = Click a name to trace their tree and show their papers in the sidebar. Hover for a preview or click the card for branch actions. Scroll to browse, drag to pan and Ctrl/⌘ + scroll to zoom. Turn off Fit to page to zoom by scrolling. Press 0 for an overview.
 academic-tree-source-note = Source: public INSPIRE author records. Arrows run from advisor to student; dashed cards have no linked author ID. Missing records do not establish the absence of a relationship. Blue lines highlight the chosen relationship path, or the selected or hovered person’s relationships when no path is active.
 
 academic-tree-view-menu = Find / path

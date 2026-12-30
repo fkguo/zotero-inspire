@@ -21,14 +21,19 @@ interface Callbacks {
   export(format: "svg" | "png" | "json" | "csv", full: boolean): Promise<void>;
 }
 
-/** Local exploration controls. State is copied into the view's navigation snapshots. */
-export class AcademicTreeTools {
-  readonly element: HTMLDivElement;
-  state: AcademicTreeViewState = {
+function initialViewState(): AcademicTreeViewState {
+  return {
+    fitPage: true,
     showCoAdvisors: false,
     collapsed: [],
     path: [],
   };
+}
+
+/** Local exploration controls. State is copied into the view's navigation snapshots. */
+export class AcademicTreeTools {
+  readonly element: HTMLDivElement;
+  state = initialViewState();
   private menu: GraphMenu;
   private sortSelect: HTMLSelectElement;
   private coButton: HTMLButtonElement;
@@ -246,7 +251,7 @@ export class AcademicTreeTools {
     clearTimeout(this.timer);
     this.state = state
       ? { ...state, collapsed: [...state.collapsed], path: [...state.path] }
-      : { showCoAdvisors: false, collapsed: [], path: [] };
+      : initialViewState();
     this.sortSelect.value = this.state.sort || "name";
     this.query.value = "";
     this.results.replaceChildren();

@@ -560,21 +560,17 @@ describe("Academic Tree window interactions", () => {
     ).toBe("year");
     expect(x("4")).toBeLessThan(x("3"));
   });
-  it("reflows at readable scale without requests, preserves the mode in history, and restores the tree", async () => {
+  it("opens in page layout, keeps loaded mentors in view and restores each author's layout", async () => {
     open();
     await rootIs("1");
     const svg = () =>
       doc.querySelector<SVGSVGElement>("svg[data-root-author-id]")!;
-    const treeTransform = doc
-      .querySelector('[data-author-id="1"]')!
-      .getAttribute("transform");
     const bandColors = () =>
       [...svg().querySelectorAll("[data-generation-band]")].map((band) => [
         band.getAttribute("data-generation-band"),
         band.getAttribute("fill"),
       ]);
-    const treeBands = bandColors();
-    expect(treeBands).toHaveLength(3);
+    const pageBands = bandColors();
     fixture.profile.mockClear();
     fixture.students.mockClear();
     expect(button("academic-tree-fit-page").parentElement).toBe(
@@ -583,14 +579,12 @@ describe("Academic Tree window interactions", () => {
     expect(button("academic-tree-fit-page").parentElement).toBe(
       button("academic-tree-center").parentElement,
     );
-    click(button("academic-tree-fit-page"));
     expect(button("academic-tree-fit-page").getAttribute("aria-pressed")).toBe(
       "true",
     );
     expect(svg().getAttribute("data-layout-mode")).toBe("page");
-    expect(bandColors()).toEqual(treeBands);
-    expect(svg().querySelector("g")!.getAttribute("transform")).toContain(
-      "scale(1)",
+    expect(svg().querySelector("g")!.getAttribute("transform")).toBe(
+      "translate(12,12) scale(1)",
     );
     expect(svg().querySelector('[data-generation="0"]')).not.toBeNull();
     const bands = [...svg().querySelectorAll("[data-generation-band]")];
@@ -611,19 +605,98 @@ describe("Academic Tree window interactions", () => {
     expect(svg().querySelector("g")!.getAttribute("transform")).toContain(
       "scale(1)",
     );
+    click(button("academic-tree-fit-page"));
+    expect(svg().getAttribute("data-layout-mode")).toBe("tree");
+    expect(bandColors()).toEqual(pageBands);
+    const treeTransform = doc
+      .querySelector('[data-author-id="1"]')!
+      .getAttribute("transform");
     expect(fixture.profile).not.toHaveBeenCalled();
     expect(fixture.students).not.toHaveBeenCalled();
     click(nameElement("3"));
     await rootIs("3");
+    expect(svg().getAttribute("data-layout-mode")).toBe("page");
     click(button("academic-tree-back"));
     await rootIs("1");
-    expect(svg().getAttribute("data-layout-mode")).toBe("page");
-    click(button("academic-tree-fit-page"));
     expect(svg().getAttribute("data-layout-mode")).toBe("tree");
-    expect(bandColors()).toEqual(treeBands);
+    expect(button("academic-tree-fit-page").getAttribute("aria-pressed")).toBe(
+      "false",
+    );
     expect(
       doc.querySelector('[data-author-id="1"]')!.getAttribute("transform"),
     ).toBe(treeTransform);
+    click(button("academic-tree-fit-page"));
+    expect(svg().getAttribute("data-layout-mode")).toBe("page");
+    click(button("academic-tree-forward"));
+    await rootIs("3");
+    expect(svg().getAttribute("data-layout-mode")).toBe("page");
+  });
+  it("keeps the root visible on a short page and lets Fit all zoom out without changing layout", async () => {
+    const rect = doc.body.getBoundingClientRect();
+    vi.mocked(win.Element.prototype.getBoundingClientRect).mockReturnValue({
+      ...rect,
+      height: 160,
+      bottom: rect.top + 160,
+    });
+    open();
+    await rootIs("1");
+    const svg = doc.querySelector<SVGSVGElement>("svg[data-root-author-id]")!;
+    const transform = () => svg.querySelector("g")!.getAttribute("transform")!;
+    const root = svg.querySelector('[data-author-id="1"]')!;
+    const top = (value: string) =>
+      Number(value.match(/translate\([^,]+,([^)]+)/)![1]);
+    const rootY = top(transform()) + top(root.getAttribute("transform")!);
+    expect(rootY).toBeGreaterThanOrEqual(0);
+    expect(
+      rootY + Number(root.querySelector("rect")!.getAttribute("height")),
+    ).toBeLessThanOrEqual(160);
+    expect(transform()).toContain("scale(1)");
+    fixture.profile.mockClear();
+    fixture.students.mockClear();
+    click(button("academic-tree-fit"));
+    const overview = transform();
+    expect(overview).toMatch(/scale\(0\./);
+    expect(svg.getAttribute("data-layout-mode")).toBe("page");
+    click(button("academic-tree-zoom-in"));
+    expect(transform()).not.toBe(overview);
+    svg.dispatchEvent(new win.KeyboardEvent("keydown", { key: "0" }));
+    expect(transform()).toBe(overview);
+    expect(fixture.profile).not.toHaveBeenCalled();
+    expect(fixture.students).not.toHaveBeenCalled();
+  });
+  it("wraps large families by default and keeps manual zoom and scrolling across branch changes", async () => {
+    const children = Array.from({ length: 10 }, (_, i) => ({
+      ...fixture.profiles[2],
+      recid: String(i + 3),
+      name: `Student ${i + 1}`,
+    }));
+    const profile = fixture.profile.getMockImplementation()!;
+    fixture.profile.mockImplementation(
+      async (id, signal) =>
+        children.find((p) => p.recid === id) || profile(id, signal),
+    );
+    fixture.students.mockImplementation(async (id) => ({
+      profiles: id === "1" ? children : [],
+      total: id === "1" ? children.length : 0,
+      hasMore: false,
+    }));
+    open();
+    await rootIs("1");
+    const svg = doc.querySelector<SVGSVGElement>("svg[data-root-author-id]")!;
+    expect(
+      svg.querySelectorAll('[data-generation="1"]').length,
+    ).toBeGreaterThan(1);
+    const transform = () => svg.querySelector("g")!.getAttribute("transform")!;
+    expect(transform()).toContain("scale(1)");
+    click(button("academic-tree-zoom-in"));
+    svg.dispatchEvent(new win.WheelEvent("wheel", { deltaY: 60 }));
+    const adjusted = transform();
+    expect(adjusted).toContain("scale(1.25)");
+    click(button("academic-tree-collapse"));
+    expect(nameElement("3")).toBeNull();
+    click(button("academic-tree-restore-branch"));
+    expect(nameElement("3")).toBeTruthy();
+    expect(transform()).toBe(adjusted);
   });
   it("hides supplemental co-advisors initially while preserving the root's mentor", async () => {
     const student = {
@@ -1248,6 +1321,7 @@ describe("Academic Tree window interactions", () => {
     canvas.dispatchEvent(
       new win.KeyboardEvent("keydown", { key: "+", bubbles: true }),
     );
+    click(button("academic-tree-center"));
     const centered = transform();
     canvas.dispatchEvent(
       new win.KeyboardEvent("keydown", { key: "ArrowLeft", bubbles: true }),
@@ -1267,6 +1341,7 @@ describe("Academic Tree window interactions", () => {
       expect.objectContaining({ recid: "2" }),
     );
     expect(button("academic-tree-back").disabled).toBe(false);
+    click(button("academic-tree-center"));
     const newCenter = transform();
     canvas.dispatchEvent(
       new win.KeyboardEvent("keydown", { key: "ArrowRight", bubbles: true }),
@@ -1684,7 +1759,6 @@ it("exports the requested format and scope using the menu and shared native save
   try {
     open();
     await rootIs("1");
-    click(button("academic-tree-fit-page"));
     click(button("academic-tree-collapse"));
     click(button("academic-tree-export"));
     const currentJSON = [...doc.querySelectorAll('[role="menuitem"]')].find(

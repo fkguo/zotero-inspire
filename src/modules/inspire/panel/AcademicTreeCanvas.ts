@@ -24,6 +24,7 @@ export class AcademicTreeCanvas {
   private layout?: ReturnType<typeof layoutAcademicTree>;
   private rootId = "";
   private fitPage = false;
+  private viewportAdjusted = false;
   private pageWidth = 0;
   get layoutPageWidth() {
     return this.pageWidth;
@@ -163,7 +164,8 @@ export class AcademicTreeCanvas {
       });
     }
   }
-  private transform() {
+  private transform(adjusted = true) {
+    this.viewportAdjusted = adjusted;
     this.group.setAttribute(
       "transform",
       `translate(${this.x},${this.y}) scale(${this.scale})`,
@@ -719,19 +721,26 @@ export class AcademicTreeCanvas {
     this.group.replaceChildren(fragment);
     this.emphasize();
     const root = positions.get(graph.rootId);
-    if (fitPage) {
+    const fresh = rootChanged || !oldRoot || modeChanged;
+    if (fitPage && (fresh || !this.viewportAdjusted)) {
+      // The first progress update contains just the root. Let later ancestors
+      // fill the page above it until the user changes the viewport.
       this.scale = 1;
       this.x = 12;
-      if (rootChanged || !oldRoot || modeChanged) this.y = 12;
-      else if (root)
-        this.y += oldRoot.y + oldRoot.height / 2 - root.y - root.height / 2;
-      this.transform();
-    } else if (rootChanged || !oldRoot || modeChanged) {
+      const height = this.element.getBoundingClientRect().height;
+      this.y =
+        root && height > 0 && root.y + root.height + 24 > height
+          ? height / 2 - root.y - root.height / 2
+          : 12;
+      this.transform(false);
+    } else if (fresh) {
       this.scale = 1;
       this.center();
     } else if (root) {
-      this.x +=
-        (oldRoot.x + oldRoot.width / 2 - root.x - root.width / 2) * this.scale;
+      if (!fitPage)
+        this.x +=
+          (oldRoot.x + oldRoot.width / 2 - root.x - root.width / 2) *
+          this.scale;
       this.y +=
         (oldRoot.y + oldRoot.height / 2 - root.y - root.height / 2) *
         this.scale;
