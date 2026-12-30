@@ -331,3 +331,75 @@ it.each([-1, 1])(
     ).toBe(route(shen, guo));
   },
 );
+
+it("keeps both free advisors straight above their shared student", () => {
+  const g = graph(
+    ["root", "A", "B"],
+    [
+      ["A", "root"],
+      ["B", "root"],
+    ],
+  );
+  const layout = layoutAcademicTree(g);
+  const route = createAcademicRouter(layout.nodes, g.edges);
+  const child = layout.nodes.find((n) => n.id === "root")!;
+  const parents = layout.nodes.filter((n) => n !== child);
+  expect(parents.filter((n) => !route(n, child).includes("H"))).toHaveLength(2);
+  expect(
+    Math.abs(center(parents[0]) - center(parents[1])),
+  ).toBeGreaterThanOrEqual(118);
+});
+
+it("realigns a free co-advisor when wrapping puts the student across the focus", async () => {
+  const { pageAcademicTree } =
+    await import("../src/modules/inspire/academicTreePageLayout");
+  const children = [
+    "Bu",
+    "Nian",
+    "Han",
+    "Liu",
+    "Shang",
+    "Wang",
+    "Xie",
+    "Zhou",
+    "Zhu",
+  ];
+  const g = graph(
+    ["Cao", "Yang", "Song", ...children],
+    [...children.map((id) => ["Yang", id]), ["Cao", "Shang"], ["Song", "Zhu"]],
+    "Yang",
+  );
+  const original = layoutAcademicTree(g);
+  const page = pageAcademicTree(original, g.rootId, g.edges, 900);
+  const node = (id: string) => page.nodes.find((n) => n.id === id)!;
+  const route = createAcademicRouter(page.nodes, g.edges);
+  expect(route(node("Cao"), node("Shang"))).not.toContain("H");
+  expect(endX(route(node("Yang"), node("Shang")))).not.toBe(
+    center(node("Shang")),
+  );
+  expect(route(node("Song"), node("Zhu"))).not.toContain("H");
+  expect(center(node("Yang"))).toBe(506);
+  expect(
+    page.nodes.filter((n) => children.includes(n.id)).map((n) => n.id),
+  ).toEqual([...children].sort());
+});
+
+it("uses the shared flat edges for two vertical arrows without moving either card", () => {
+  const a = card("a", 0, 0, 100),
+    b = card("b", 118, 0, 100),
+    student = card("student", 59, 100, 100);
+  const edges = [a, b].map((n) => ({
+    source: n.id,
+    target: student.id,
+    degreeTypes: [],
+  }));
+  const route = createAcademicRouter([a, b, student], edges);
+  const paths = [a, b].map((n) => route(n, student));
+  expect(paths.every((p) => !p.includes("H"))).toBe(true);
+  const [left, right] = paths.map(endX);
+  expect(left).toBeGreaterThanOrEqual(student.x + 10);
+  expect(left).toBeLessThanOrEqual(a.x + a.width - 10);
+  expect(right).toBeGreaterThanOrEqual(b.x + 10);
+  expect(right).toBeLessThanOrEqual(student.x + student.width - 10);
+  expect(right - left).toBeGreaterThanOrEqual(10);
+});

@@ -256,7 +256,7 @@ Open **Academic Tree** from an author preview card or the **Author Papers** prof
 - **Follow a name**: click an author's name to make them the tree's center and display their author page in the sidebar. Hover for the usual author preview, including favorites and paper actions.
 - **Explore a branch**: click a card's background to select the person, then expand **one generation of advisors or students**; click a name at the edge to continue from a new center.
 - **Revisit a tree**: Back and Forward restore earlier trees as you left them.
-- **Co-advisors**: supplemental co-advisors (light gray cards) are hidden by default; **Show co-advisors** shows them.
+- **Co-advisors**: supplemental co-advisors (light gray cards) are hidden by default; **Show co-advisors** shows them. The tree favors fewer bends, then shorter links, while keeping students in order.
 - **Find / path**: find a person in the loaded tree by name, INSPIRE ID or affiliation; choose two people to highlight the shortest path between them.
 - **Relationship qualifications**: labels under each name give the relationship to the visible advisors (PhD, Diploma, Bachelor, Master, Habilitation, Laurea, Other, Unspecified), not the person's highest degree; the relationship filter shows one type, **Specified qualifications**, or all.
 - **Fit to page** (beside **Fit all**, **Center root**, **− / +**): wraps long generations into several rows at the window width; read left to right, then the next row. Toggle off to restore the tree layout.

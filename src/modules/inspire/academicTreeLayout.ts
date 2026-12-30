@@ -1,5 +1,6 @@
 import { createAcademicRowOrder } from "./academicTreeRowOrder";
 import {
+  alignAcademicAdvisors,
   separateAcademicCards as separate,
   pinAcademicCardCenters as pinCardCenters,
   packPinnedAcademicRow as packPinnedRow,
@@ -481,20 +482,6 @@ export function layoutAcademicTree(
     if (row.some((node) => node.id === graph.rootId))
       focusX = positions.get(graph.rootId);
   }
-  const left = Math.min(
-    0,
-    ...graph.nodes.map(
-      (node) => positions.get(node.id)! - dimensions.get(node.id)!.width / 2,
-    ),
-  );
-  const right = Math.max(
-    0,
-    ...graph.nodes.map(
-      (node) => positions.get(node.id)! + dimensions.get(node.id)!.width / 2,
-    ),
-  );
-  const width = Math.max(240, right - left + 32);
-  const offset = (width - (right - left)) / 2 - left;
   const rowY = new Map<number, number>();
   let height = 24;
   for (const level of levels) {
@@ -512,6 +499,20 @@ export function layoutAcademicTree(
         ...layers.get(level)!.map((node) => dimensions.get(node.id)!.height),
       ) + Math.max(30, 10 + 4 * (sources.size + 1));
   }
+  const nodes = levels.flatMap((level) =>
+    layers.get(level)!.map((node) => ({
+      ...node,
+      ...dimensions.get(node.id)!,
+      x: positions.get(node.id)! - dimensions.get(node.id)!.width / 2,
+      y: rowY.get(level)!,
+    })),
+  );
+  alignAcademicAdvisors(nodes, graph.edges, graph.rootId, -Infinity, Infinity);
+  const left = Math.min(0, ...nodes.map((n) => n.x));
+  const right = Math.max(0, ...nodes.map((n) => n.x + n.width));
+  const width = Math.max(240, right - left + 32);
+  const offset = (width - (right - left)) / 2 - left;
+  for (const node of nodes) node.x += offset;
   return {
     width,
     height: Math.max(100, height - 6),
@@ -524,14 +525,6 @@ export function layoutAcademicTree(
         ...layers.get(level)!.map((node) => dimensions.get(node.id)!.height),
       ),
     })),
-    nodes: levels.flatMap((level) =>
-      layers.get(level)!.map((node) => ({
-        ...node,
-        ...dimensions.get(node.id)!,
-        x:
-          positions.get(node.id)! + offset - dimensions.get(node.id)!.width / 2,
-        y: rowY.get(level)!,
-      })),
-    ),
+    nodes,
   };
 }

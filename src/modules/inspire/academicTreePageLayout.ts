@@ -1,3 +1,4 @@
+import { alignAcademicAdvisors } from "./academicTreePacking";
 import type {
   AcademicTreeLayout,
   AcademicLayoutNode,
@@ -92,6 +93,7 @@ export function pageAcademicTree(
     if (x >= left && x + parent.width <= right) parent.x = x;
     child = parent;
   }
+  alignAcademicAdvisors(nodes, edges, rootId, gutter + margin, width - margin);
   // Reuse the same family-lane spacing as the unwrapped graph, now for each
   // physical row so links to later parts have room to detour around intervening cards.
   const rowById = new Map(nodes.map((n) => [n.id, n.y]));

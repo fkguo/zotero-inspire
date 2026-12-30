@@ -102,5 +102,5 @@ export function academicCorridors(
     route[row] = xs[best];
     best = history[row][best];
   }
-  return { route, end };
+  return { route, end, cost: bestCost };
 }

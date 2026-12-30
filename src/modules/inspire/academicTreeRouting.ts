@@ -4,16 +4,42 @@ import { academicCorridors } from "./academicTreeCorridors";
 
 type LaneY = (source: string, top: number) => number;
 
+/** Keep connections off rounded corners. A branching advisor retains one trunk. */
+export function academicVerticalPort(
+  source: number,
+  width: number,
+  single: boolean,
+  to: AcademicLayoutNode,
+  port = to.x + to.width / 2,
+  neighbours?: Iterable<number>,
+) {
+  const reach = single ? width / 2 - 10 : 0;
+  let low = Math.max(to.x + 10, source - reach);
+  let high = Math.min(to.x + to.width - 10, source + reach);
+  for (const other of neighbours ?? []) {
+    if (other < port) low = Math.max(low, other + 10);
+    if (other > port) high = Math.min(high, other - 10);
+  }
+  return low <= high
+    ? Math.max(low, Math.min(high, (source + port) / 2))
+    : undefined;
+}
+
 /** Give each family's horizontal connectors their own lane within a row gap. */
 export function createAcademicRouter(
   nodes: AcademicLayoutNode[],
   edges: AcademicTreeEdge[],
 ) {
   const byId = new Map(nodes.map((node) => [node.id, node]));
+  const rows = [...new Set(nodes.map((n) => n.y))].sort((a, b) => a - b);
+  const nextRow = new Map(rows.map((y, i) => [y, rows[i + 1]]));
+  const branches = new Map<string, number>();
   const targetPorts = new Map<string, Map<string, number>>();
   for (const edge of edges) {
     if (!byId.has(edge.source) || !byId.has(edge.target)) continue;
     const ports = targetPorts.get(edge.target) ?? new Map<string, number>();
+    if (!ports.has(edge.source))
+      branches.set(edge.source, (branches.get(edge.source) ?? 0) + 1);
     ports.set(edge.source, 0);
     targetPorts.set(edge.target, ports);
   }
@@ -85,15 +111,22 @@ export function createAcademicRouter(
     }
     return lanes.get(top)!.get(source)!;
   };
-  return (from: AcademicLayoutNode, to: AcademicLayoutNode) =>
-    academicEdgePath(
-      from,
-      to,
-      nodes,
-      laneY,
-      targetPorts.get(to.id)?.get(from.id),
-      targetPorts.get(to.id)?.size === 1,
-    );
+  return (from: AcademicLayoutNode, to: AcademicLayoutNode) => {
+    const ports = targetPorts.get(to.id);
+    const port = ports?.get(from.id);
+    if (ports && port !== undefined && nextRow.get(from.y) === to.y) {
+      const x = academicVerticalPort(
+        from.x + from.width / 2,
+        from.width,
+        branches.get(from.id) === 1,
+        to,
+        port,
+        ports.values(),
+      );
+      if (x !== undefined) return `M${x},${from.y + from.height} V${to.y}`;
+    }
+    return academicEdgePath(from, to, nodes, laneY, port, ports?.size === 1);
+  };
 }
 
 /** Straight spines and short orthogonal branches, detouring only around cards. */
